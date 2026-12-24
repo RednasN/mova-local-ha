@@ -25,3 +25,9 @@ test('remove by id', () => {
   s.remove('1');
   assert.equal(s.items().length, 0);
 });
+test('buildBody maps list items to int arrays (raw kept, box for new)', () => {
+  const baseline = { map_id: 7, no_go: [{ box: [0,0,10,10], raw: [1,2,3,4] }] };
+  const s = createStaging(baseline);
+  s.add({ id: '1', kind: 'no_go', payload: { item: { box: [20,20,30,30] } }, label: 'No-go' });
+  assert.deepEqual(s.buildBody('no_go').no_go, [[1,2,3,4],[20,20,30,30]]);
+});

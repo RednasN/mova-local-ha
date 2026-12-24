@@ -6,6 +6,8 @@ const LIST_KEY = {
   curtains: 'lines', low_lying: 'areas',
 };
 
+const itemOut = (it) => (it && it.raw != null ? it.raw : (it && it.box != null ? it.box : it));
+
 export function createStaging(baseline) {
   const edits = [];
   const add = (e) => { edits.push(e); };
@@ -27,7 +29,7 @@ export function createStaging(baseline) {
     if (key) {
       const base = (baseline[key] || []).slice();
       const added = edits.filter((e) => e.kind === kind).map((e) => e.payload.item ?? e.payload);
-      return { map_id, [key]: base.concat(added) };
+      return { map_id, [key]: base.concat(added).map(itemOut) };
     }
     // single-shot kinds (room_*, wall_move, x_*): body is the edit payload + map_id
     const e = edits.find((x) => x.kind === kind);
