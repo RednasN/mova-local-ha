@@ -1,5 +1,5 @@
 // mova-glass-card: Home Assistant card for the MOVA V50 Ultra (mova-local add-on). One file, no dependency.
-const VERSION = "0.1.34";
+const VERSION = "0.1.35";
 
 const STYLE = `
 :host{display:block;height:100%}
@@ -759,8 +759,8 @@ function segmentPath(points, k = 1) {
 }
 
 // Merge an incremental path chunk into the accumulated path state.
-//   state: { id, k, points, obstacles, since }  (since = the next cursor to request)
-//   chunk: { id, from, n, k, points, obstacles, tracks }  (one GET /api/map/path response)
+//   state: { id, k, points, obstacles, since }  (since = the next cursor to request = server n)
+//   chunk: { id, from, n(absolute total), k, points, obstacles, tracks }  (one GET /api/map/path response)
 // A chunk whose id differs from the state's means the path reset (a new clean): replace, don't append.
 // Otherwise the chunk's points are appended. `obstacles` is the latest full list, so it replaces (never
 // duplicates). Stored points are capped at `cap`, keeping the newest. Returns a NEW state; never throws.
@@ -769,13 +769,15 @@ function mergePath(state, chunk, cap = 20000) {
   const c = chunk && typeof chunk === "object" ? chunk : {};
   const cPts = Array.isArray(c.points) ? c.points : [];
   const cObs = Array.isArray(c.obstacles) ? c.obstacles : [];
-  const reset = s.id == null || s.id !== c.id;
+  const from = Number.isFinite(+c.from) ? +c.from : 0;
+  // append only when the chunk continues the current state (same id AND from == our cursor); otherwise replace
+  const reset = s.id == null || s.id !== c.id || from !== (+s.since || 0);
   let points = reset ? cPts.slice() : (Array.isArray(s.points) ? s.points : []).concat(cPts);
   if (points.length > cap) points = points.slice(points.length - cap);
   const obstacles = cObs.length ? cObs.slice() : reset ? [] : Array.isArray(s.obstacles) ? s.obstacles : [];
-  const from = Number.isFinite(+c.from) ? +c.from : 0;
-  const n = Number.isFinite(+c.n) ? +c.n : cPts.length;
-  return { id: c.id != null ? c.id : s.id, k: Number.isFinite(+c.k) && +c.k ? +c.k : s.k || 1, points, obstacles, since: from + n };
+  // server `n` is the ABSOLUTE total point count (chunk covers [from, n)), so it is the next cursor
+  const since = Number.isFinite(+c.n) && c.n != null ? +c.n : from + cPts.length;
+  return { id: c.id != null ? c.id : s.id, k: Number.isFinite(+c.k) && +c.k ? +c.k : s.k || 1, points, obstacles, since };
 }
 
 // Reduce a polyline to at most `max` points by uniform striding (keeps the first and last). Pure.
@@ -1934,7 +1936,7 @@ class MovaGlassCard extends CardBase {
   }
   _P(poly) { return "M" + poly.map(([x, y]) => this._SP(x, y).map((v) => v.toFixed(1)).join(",")).join("L") + "Z"; }
   // ---------- cleaning path layer ----------
-  _resetPath() { this._path = { id: null, k: 1, points: [], obstacles: [], since: 0 }; this._pathKey = null; this._pathGone = false; }
+  _resetPath() { this._path = { id: null, k: 1, points: [], obstacles: [], since: 0 }; this._pathKey = null; this._pathGone = false; this._pathGen = (this._pathGen || 0) + 1; }
   // Draw the swept path (white serpentine lines) + obstacle pins into the plan's mm space. Keyed on the
   // data + transform so it rebuilds only when something changed. Never throws; hidden off the active floor.
   _drawPath() {
@@ -1987,8 +1989,10 @@ class MovaGlassCard extends CardBase {
       this._pathBusy = true;
       try {
         const st = this._path || {};
+        const gen = this._pathGen || 0;
         const r = await this._rest("mova_map_path", { since: st.since || 0, id: st.id != null ? st.id : "" });
-        if (r.missing) { this._pathGone = true; this._pollPath = false; } // service not installed: stop, use live_path
+        if (gen !== (this._pathGen || 0)) { /* reset/floor switch while in flight: drop stale response */ }
+        else if (r.missing) { this._pathGone = true; this._pollPath = false; } // service not installed: stop, use live_path
         else if (r.ok && r.body && Array.isArray(r.body.points)) {
           this._path = mergePath(this._path, r.body);
           if (Array.isArray(r.body.tracks)) this._pathTracks = r.body.tracks;

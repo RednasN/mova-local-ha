@@ -203,11 +203,17 @@ test('first chunk: points taken, cursor since = from + n', () => {
   assert.equal(s.since, 2);
 });
 
-test('same id: next chunk appends, since advances by from + n', () => {
+test('same id: next chunk appends, since = absolute n', () => {
   const s0 = mergePath({ id: null, points: [], since: 0 }, { id: 'a', from: 0, n: 2, points: [[0, 0], [1, 1]] });
-  const s1 = mergePath(s0, { id: 'a', from: 2, n: 2, points: [[2, 2], [3, 3]] });
+  const s1 = mergePath(s0, { id: 'a', from: 2, n: 4, points: [[2, 2], [3, 3]] });
   assert.deepEqual(s1.points, [[0, 0], [1, 1], [2, 2], [3, 3]]);
   assert.equal(s1.since, 4);
+});
+
+test('same id but from != cursor (server fell back to base): replace, do not append', () => {
+  const s = mergePath({ id: 'a', points: [[0, 0], [1, 1], [2, 2]], since: 3 }, { id: 'a', from: 0, n: 4, points: [[0, 0], [1, 1], [2, 2], [3, 3]] });
+  assert.deepEqual(s.points, [[0, 0], [1, 1], [2, 2], [3, 3]]);
+  assert.equal(s.since, 4);
 });
 
 test('id change means a new clean: replace, do not append', () => {
@@ -220,22 +226,22 @@ test('id change means a new clean: replace, do not append', () => {
 
 test('obstacles are the latest full list, not accumulated', () => {
   const s0 = mergePath({ id: 'a', points: [], since: 0 }, { id: 'a', from: 0, n: 1, points: [[0, 0]], obstacles: [[1, 1, 0]] });
-  const s1 = mergePath(s0, { id: 'a', from: 1, n: 1, points: [[1, 1]], obstacles: [[1, 1, 0], [2, 2, 1]] });
+  const s1 = mergePath(s0, { id: 'a', from: 1, n: 2, points: [[1, 1]], obstacles: [[1, 1, 0], [2, 2, 1]] });
   assert.deepEqual(s1.obstacles, [[1, 1, 0], [2, 2, 1]]);
   // a chunk without obstacles keeps the last known list
-  const s2 = mergePath(s1, { id: 'a', from: 2, n: 1, points: [[2, 2]] });
+  const s2 = mergePath(s1, { id: 'a', from: 2, n: 3, points: [[2, 2]] });
   assert.deepEqual(s2.obstacles, [[1, 1, 0], [2, 2, 1]]);
 });
 
 test('k carried from the first chunk and kept when a later chunk omits it', () => {
   const s0 = mergePath({ id: null, points: [], since: 0 }, { id: 'a', from: 0, n: 1, k: 10, points: [[0, 0]] });
   assert.equal(s0.k, 10);
-  const s1 = mergePath(s0, { id: 'a', from: 1, n: 1, points: [[1, 1]] });
+  const s1 = mergePath(s0, { id: 'a', from: 1, n: 2, points: [[1, 1]] });
   assert.equal(s1.k, 10);
 });
 
 test('stored points capped at cap, keeping the newest', () => {
-  const s = mergePath({ id: 'a', points: [[0, 0], [1, 1], [2, 2]], since: 3 }, { id: 'a', from: 3, n: 2, points: [[3, 3], [4, 4]] }, 3);
+  const s = mergePath({ id: 'a', points: [[0, 0], [1, 1], [2, 2]], since: 3 }, { id: 'a', from: 3, n: 5, points: [[3, 3], [4, 4]] }, 3);
   assert.deepEqual(s.points, [[2, 2], [3, 3], [4, 4]]);
   assert.equal(s.since, 5); // cursor is the server index, independent of local trimming
 });
