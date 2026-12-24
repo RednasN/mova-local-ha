@@ -10,31 +10,11 @@ All coordinates are robot millimetres. wall_type is the type of the wall from th
 (1 = outer wall, 0 = inner wall), as the robot reports it in floor_plan.
 """
 import json
+import os
 import sys
 
-
-def outline(walls):
-    """floor_plan walls -> polygon [[x, y, type]]; zero-length walls (the robot's corner markers) are dropped."""
-    return [[w["x0"], w["y0"], (w.get("raw") or {}).get("type", 0)]
-            for w in walls if (w["x0"], w["y0"]) != (w["x1"], w["y1"])]
-
-
-def export(api_map, api_rooms):
-    settings = {r["id"]: r for r in api_rooms.get("rooms", [])}
-    walls = {r["id"]: r["walls"] for r in api_map["floor_plan"]["rooms"]}
-    rooms = []
-    for r in api_map["rooms"]:
-        if r.get("hidden") or r["id"] not in walls:
-            continue
-        s = settings.get(r["id"], {})
-        rooms.append({"id": r["id"], "name": r["name"], "type": r["type"], "material": s.get("material"),
-                      "direction": s.get("direction"), "poly": outline(walls[r["id"]]), "label": [r["x"], r["y"]]})
-    doors = [[d["x0"], d["y0"], d["x1"], d["y1"]] for d in api_map["floor_plan"].get("doors", [])]
-    furniture = [{k: f[k] for k in ("id", "type", "name", "room", "x", "y", "w", "h", "angle")}
-                 for f in api_map.get("furniture", []) if not f.get("hidden")]
-    ch = api_map.get("charger") or {}
-    return {"map_id": api_map["map_id"], "rooms": rooms, "doors": doors, "furniture": furniture,
-            "charger": {k: ch.get(k) for k in ("x", "y", "a")} if ch else None}
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+from mova_local.plan import build as export  # noqa: E402  (the logic lives in the add-on: mova_local/plan.py)
 
 
 def self_check():
