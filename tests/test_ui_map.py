@@ -485,7 +485,71 @@ def test_provider_shape():
     assert p.configs(None) == () and p.states(None) == {}
     assert {k: cls for k, (_, cls) in p.routes.items()} == {
         ("GET", "/map"): "ingress", ("GET", "/map.css"): "ingress", ("GET", "/map.js"): "ingress",
-        ("GET", "/api/map"): "ha", ("GET", "/api/map/image"): "ha", ("GET", "/api/map/path"): "ha"}
+        ("GET", "/api/map"): "ha", ("GET", "/api/map/image"): "ha", ("GET", "/api/map/path"): "ha",
+        ("GET", "/api/map/plan"): "ha", ("GET", "/api/map/plans"): "ha", ("GET", "/api/map/active"): "ha"}
+
+
+def get_route(p, path, query=""):
+    return asyncio.run(p.routes[("GET", path)][0](ctx(), SimpleNamespace(query=query), None))
+
+
+def walled_file(tmp_path, with_walls_on=(7, 8), curr=7):
+    """A two-map /9 whose maps have the make_frame cells; those in with_walls_on also carry walls_info."""
+    from test_mapimg import B_ID, make_frame
+    maps = []
+    for mid in (7, 8):
+        tail = {"seg_inf": {str(B_ID): {"name": b64("R%d" % mid), "type": 0, "index": 0}}}
+        if mid in with_walls_on:
+            w = {"type": 1, "beg_pt_x": 0, "beg_pt_y": 0, "end_pt_x": 10, "end_pt_y": 0, "normal_x": 0.0, "normal_y": 1.0}
+            tail["walls_info"] = {"storeys": [{"rooms": [{"room_id": B_ID, "walls": [w]}], "doors": []}]}
+        maps.append({"map": frames.encode(make_frame(tail=tail, map_id=mid)), "name": f"M{mid}", "angle": 0})
+    f = tmp_path / "9"
+    f.write_text(json.dumps({"curr_id": curr, "mapstr": maps}))
+    return f
+
+
+def test_api_map_active_is_lightweight(tmp_path):
+    f = walled_file(tmp_path)
+    status, body, _ = get_route(page.MapPage(lambda: f, lambda: None), "/api/map/active")
+    assert status == 200 and set(body) == {"selected", "name", "updated_at", "maps"}
+    assert body["selected"] == 7 and body["name"] == "M7" and body["updated_at"] == f.stat().st_mtime
+    assert body["maps"] == [{"map_id": 7, "name": "M7", "selected": True},
+                            {"map_id": 8, "name": "M8", "selected": False}]
+    status, body, _ = get_route(page.MapPage(lambda: None, lambda: None), "/api/map/active")
+    assert status == 200 and body["selected"] is None and body["maps"] == []
+
+
+def test_api_map_plan_selector_and_default(tmp_path):
+    p = page.MapPage(lambda: walled_file(tmp_path), lambda: None)
+    status, body, _ = get_route(p, "/api/map/plan")
+    assert status == 200 and body["map_id"] == 7  # default: the selected map
+    status, body, _ = get_route(p, "/api/map/plan", "map_id=8")
+    assert status == 200 and body["map_id"] == 8 and body["rooms"][0]["name"] == "R8" and body["charger"]
+    assert get_route(p, "/api/map/plan", "map_id=99")[0] == 404
+    assert get_route(p, "/api/map/plan", "map_id=x")[0] == 400
+    assert get_route(page.MapPage(lambda: None, lambda: None), "/api/map/plan")[0] == 404
+
+
+def test_api_map_plans_all_maps_and_cache(tmp_path, monkeypatch):
+    f = walled_file(tmp_path)
+    p = page.MapPage(lambda: f, lambda: None)
+    status, body, _ = get_route(p, "/api/map/plans")
+    assert status == 200 and body["selected"] == 7 and set(body["plans"]) == {7, 8}
+    assert body["plans"][8]["map_id"] == 8
+    monkeypatch.setattr(page.plan, "build", lambda *a: pytest.fail("rebuilt on an unchanged /9"))
+    get_route(p, "/api/map/plans")
+    get_route(p, "/api/map/plan", "map_id=8")
+
+
+def test_api_map_plans_skip_a_map_without_walls_info(tmp_path):
+    p = page.MapPage(lambda: walled_file(tmp_path, with_walls_on=(8,)), lambda: None)
+    assert get_route(p, "/api/map/plan")[0] == 404  # the selected map 7 has no floor_plan: no crash, no plan
+    assert get_route(p, "/api/map/plan", "map_id=8")[0] == 200
+    status, body, _ = get_route(p, "/api/map/plans")
+    assert status == 200 and set(body["plans"]) == {8} and body["selected"] == 7
+    assert get_route(p, "/api/map/active")[1]["maps"][0]["map_id"] == 7
+    status, body, _ = get_route(page.MapPage(lambda: saved_file(tmp_path), lambda: None), "/api/map/plans")
+    assert status == 200 and body["plans"] == {}  # the fixture's frames have no cells or no walls_info
 
 
 def get_path(p, query=""):

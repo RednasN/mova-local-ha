@@ -88,3 +88,16 @@ def test_map_doc_from_frame():
     doc = plan.map_doc(f)
     assert doc is not None and doc["map_id"] == f.map_id and doc["rooms"]
     assert {"x", "y", "id", "name", "type", "hidden"} <= set(doc["rooms"][0])
+
+
+def test_build_on_a_map_doc_from_a_frame():
+    from test_mapimg import make_frame
+    from test_mapimg import B_ID, seg_inf_default
+    w = {"type": 1, "beg_pt_x": 0, "beg_pt_y": 0, "end_pt_x": 10, "end_pt_y": 0, "normal_x": 0.0, "normal_y": 1.0}
+    tail = {"seg_inf": seg_inf_default(), "walls_info": {"storeys": [{"rooms": [{"room_id": B_ID, "walls": [w]}],
+                                                                       "doors": []}]}}
+    doc = plan.map_doc(make_frame(tail=tail))
+    assert doc["floor_plan"] is not None
+    out = plan.build(doc, {"rooms": []})
+    assert out["rooms"] and out["rooms"][0]["material"] is None
+    assert out["map_id"] == doc["map_id"] and out["doors"] == [] and out["charger"] is not None

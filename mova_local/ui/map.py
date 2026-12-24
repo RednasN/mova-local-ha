@@ -49,7 +49,7 @@ import re
 import urllib.parse
 from pathlib import Path
 
-from .. import entities, mapdata, mapimg
+from .. import entities, mapdata, mapimg, plan
 from ..forward import history_track
 
 _DIR = Path(__file__).parent
@@ -119,12 +119,16 @@ class MapPage:
         self._saved_file, self._live_frame, self._destructive = saved_file, live_frame, destructive_enabled
         self._forward, self._gallery = forward, gallery
         self._cache = None  # (/9 stat key, (saved list, selected entry, SavedMap or None, model or None))
+        self._plan_cache = None  # (/9 stat key, {map_id: plan dict}) for the saved maps that have a floor plan
         self.routes = {("GET", "/map"): (_file("map.html"), "ingress"),
                        ("GET", "/map.css"): (_file("map.css"), "ingress"),
                        ("GET", "/map.js"): (_file("map.js"), "ingress"),
                        ("GET", "/api/map"): (self._map, "ha"),
                        ("GET", "/api/map/image"): (self._image, "ha"),
-                       ("GET", "/api/map/path"): (self._path, "ha")}
+                       ("GET", "/api/map/path"): (self._path, "ha"),
+                       ("GET", "/api/map/plan"): (self._plan, "ha"),
+                       ("GET", "/api/map/plans"): (self._plans, "ha"),
+                       ("GET", "/api/map/active"): (self._active, "ha")}
         # serve every ES module under /js/ (not the *.test.js files) so a new module never 404s
         for _p in sorted((_DIR / "js").glob("*.js")):
             if not _p.name.endswith(".test.js"):
@@ -151,6 +155,58 @@ class MapPage:
         except (AttributeError, OSError):
             return None, None, None, None
         return self._cache[1]
+
+    def _plan_set(self):
+        """{map_id: plan} for every saved map with a floor plan, cached by the /9 stat. A map without cells or without
+        walls_info (floor_plan None) has no plan and is left out. The per-room material/direction are robot state this
+        page does not hold, so they are None in every plan."""
+        try:
+            st = self._saved_file().stat()
+            key = (st.st_mtime_ns, st.st_size)
+        except (AttributeError, OSError):
+            return {}
+        if self._plan_cache is None or self._plan_cache[0] != key:
+            plans = {}
+            saved = self._selected()[0]
+            for m in saved["maps"] if saved else ():
+                doc = plan.map_doc(m["frame"]) if m["frame"] is not None and m["map_id"] is not None else None
+                if doc is not None and doc.get("floor_plan") is not None:
+                    plans[m["map_id"]] = plan.build(doc, {"rooms": []})
+            self._plan_cache = key, plans
+        return self._plan_cache[1]
+
+    async def _plan(self, ctx, req, body):
+        q = urllib.parse.parse_qs(req.query or "")
+        want = (q.get("map_id") or [""])[0]
+        saved, entry = self._selected()[:2]
+        if want:
+            if not re.fullmatch(r"[0-9]{1,12}", want):
+                return 400, {"ok": False, "error": "bad map_id"}, {}
+            map_id = int(want)
+        elif entry is not None:
+            map_id = entry["map_id"]
+        else:
+            return 404, {"ok": False, "error": "no selected saved map"}, {}
+        found = self._plan_set().get(map_id)
+        if found is None:
+            return 404, {"ok": False, "error": "no plan for this map"}, {}
+        return 200, found, {}
+
+    async def _plans(self, ctx, req, body):
+        entry = self._selected()[1]
+        return 200, {"selected": entry["map_id"] if entry else None, "plans": self._plan_set()}, {}
+
+    async def _active(self, ctx, req, body):
+        saved, entry = self._selected()[:2]
+        try:
+            updated = self._saved_file().stat().st_mtime
+        except (AttributeError, OSError):
+            updated = 0
+        return 200, {"selected": entry["map_id"] if entry else None,
+                     "name": (entry["name"] or f"Map {entry['map_id']}") if entry else "", "updated_at": updated,
+                     "maps": [{"map_id": m["map_id"], "name": m["name"] or f"Map {m['map_id']}",
+                               "selected": m["selected"]}
+                              for m in (saved or {}).get("maps", ()) if m["map_id"] is not None]}, {}
 
     async def _map(self, ctx, req, body):
         saved, entry, built, model = self._selected()
