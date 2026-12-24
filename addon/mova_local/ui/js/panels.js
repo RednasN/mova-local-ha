@@ -209,7 +209,7 @@ export function renderRoomPanel(el, room, roomTypes, { onRename, onType, onToggl
   el.appendChild(saveFloorRow);
 }
 
-export function renderActiveMap(el, maps, { onSelect }) {
+export function renderActiveMap(el, maps, { onSelect, onRename }) {
   el.replaceChildren();
   if (!maps || !maps.length) {
     el.appendChild(h('p', 'note', 'Geen kaarten bekend.'));
@@ -217,9 +217,18 @@ export function renderActiveMap(el, maps, { onSelect }) {
   }
   for (const m of maps) {
     const row = h('div', 'ctrl');
-    row.appendChild(h('span', 'k', m.name || ('Map ' + m.map_id)));
+    const inp = document.createElement('input');
+    inp.type = 'text';
+    inp.className = 'map-name';
+    inp.value = m.name || ('Map ' + m.map_id);
+    inp.setAttribute('aria-label', 'Kaartnaam');
+    row.appendChild(inp);
+    const rn = h('button', 'undo', 'Hernoem');
+    rn.type = 'button';
+    rn.addEventListener('click', () => { const v = inp.value.trim(); if (v && onRename) onRename(m.map_id, v); });
+    row.appendChild(rn);
     if (m.selected) {
-      row.appendChild(h('span', 'pill active', 'active'));
+      row.appendChild(h('span', 'pill active', 'actief'));
     } else {
       const b = h('button', 'go', 'Kies');
       b.type = 'button';

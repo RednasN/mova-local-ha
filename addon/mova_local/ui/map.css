@@ -100,6 +100,7 @@ body { background: var(--bg); color: var(--ink); font-family: var(--font-body); 
 .pill.inactive { background: color-mix(in srgb, var(--ink-soft) 18%, transparent); color: var(--ink-soft); }
 .ctrl { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 0.8rem; }
 .ctrl .k { color: var(--ink-soft); }
+.map-name { flex: 1 1 auto; min-width: 0; font: inherit; font-size: 0.82rem; background: var(--panel-2); color: var(--ink); border: 1px solid var(--line); border-radius: 7px; padding: 4px 8px; }
 .sub-h { font-family: var(--font-mono); font-size: 0.6rem; text-transform: uppercase; letter-spacing: 0.1em; color: var(--ink-soft); margin-top: 4px; }
 .chips { display: flex; flex-wrap: wrap; gap: 5px; }
 .chip { font-size: 0.72rem; background: var(--panel-2); border: 1px solid var(--line); border-radius: 7px; padding: 3px 8px; }

@@ -189,6 +189,11 @@ async function boot() {
           panels.renderStatus(statusEl, { phase: 'error', index: 0, total: 1, error: e });
         }
       },
+      onRename: (id, name) => {
+        staging.add({ id: 'maprename-' + id + '-' + Date.now(), kind: 'map_rename',
+          payload: { map_id: id, name }, label: 'Kaart hernoemen: ' + name });
+        refresh();
+      },
     });
   }
 
