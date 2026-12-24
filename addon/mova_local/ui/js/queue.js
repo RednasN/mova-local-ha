@@ -19,7 +19,9 @@ export async function runQueue(edits, {
         await api.send(edit);
         break; // success -> next edit
       } catch (err) {
-        if (err && err.status === 409 && attempt < maxRetries) {
+        // only the "robot still uploading the edited map" gate is transient; every other 409
+        // (task open, wrong map, customised cleaning off, nothing moved, ...) is permanent.
+        if (err && err.status === 409 && /waiting for the robot to upload/i.test(err.message || '') && attempt < maxRetries) {
           attempt++;
           await sleep(retryDelayMs);
           continue; // retry the same edit

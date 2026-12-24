@@ -11,6 +11,13 @@ const itemOut = (it) => {
   if (it && it.box != null) return it.box;
   throw new Error('staging: list item has no raw or box');
 };
+// low_lying areas are 8-int quads on the wire; a newly drawn box must be expanded (set_low_lying).
+const quad = (b) => [b[0], b[1], b[2], b[1], b[2], b[3], b[0], b[3]];
+const lowOut = (it) => {
+  if (it && it.raw != null) return it.raw;
+  if (it && it.box != null) return quad(it.box);
+  throw new Error('staging: low_lying item has no raw or box');
+};
 
 export function createStaging(baseline) {
   const edits = [];
@@ -72,7 +79,8 @@ export function createStaging(baseline) {
     if (key) {
       // full list = baseline minus removed, plus staged additions; each item -> its int array
       const added = edits.filter((e) => e.kind === kind).map((e) => e.payload?.item ?? e.payload);
-      return { map_id, [key]: listBase(kind).concat(added).map(itemOut) };
+      const out = kind === 'low_lying' ? lowOut : itemOut;
+      return { map_id, [key]: listBase(kind).concat(added).map(out) };
     }
     // single-shot kinds (room_*, wall_move, x_*): body is the edit payload + map_id
     const e = [...edits].reverse().find((x) => x.kind === kind);

@@ -35,7 +35,9 @@ for (const [kind, key] of [['no_go','no_go'],['no_mop','no_mop'],['walls','walls
   test(`list kind ${kind} -> body key ${key}, int arrays`, () => {
     const s = createStaging({ map_id: 7, lists: { [kind]: [{ box: [0,0,1,1], raw: [9,9,9,9] }] } });
     s.add({ id: '1', kind, payload: { item: { box: [2,2,3,3] } }, label: 'x' });
-    assert.deepEqual(s.buildBody(kind)[key], [[9,9,9,9],[2,2,3,3]]);
+    // low_lying expands a new box to an 8-int quad; other kinds keep the 4-int box
+    const expectedNew = kind === 'low_lying' ? [2,2,3,2,3,3,2,3] : [2,2,3,3];
+    assert.deepEqual(s.buildBody(kind)[key], [[9,9,9,9], expectedNew]);
   });
 }
 test('baseline nested under lists (ramps) is kept', () => {

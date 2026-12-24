@@ -53,6 +53,20 @@ const LISTS = {
   curtains: ['ov-curtain', 'line'], low_lying: ['ov-lowlying', 'box'],
 };
 
+// short on-map labels so the user can tell markers apart
+const MARK_LABEL = {
+  no_go: 'No-go', no_mop: 'No-mop', walls: 'Muur', passable: 'Drempel', impassable: 'Drempel ✕',
+  ramps: 'Oprit', curtains: 'Gordijn', low_lying: 'Laag', carpet: 'Tapijt', furniture: 'Meubel',
+};
+// place a small label at a shape's centre (box) or midpoint (line)
+function drawLabel(parent, t, b, text, extraCls) {
+  const c = t.mmToPx({ x: (b[0] + b[2]) / 2, y: (b[1] + b[3]) / 2 });
+  const tx = el('text', { x: c.x, y: c.y, class: 'ov-mark-label' + (extraCls ? ' ' + extraCls : ''),
+    'text-anchor': 'middle', 'dominant-baseline': 'central' }, parent);
+  tx.textContent = text;
+  return tx;
+}
+
 // content bounding box in image pixels: rooms + floor plan + charger/robot, so the view
 // crops to the explored area instead of the full (mostly empty) robot map grid.
 function contentBBoxPx(map, t) {
@@ -141,6 +155,7 @@ export function renderMap(svg, map, t, opts) {
       if (!b) return;
       const shapeEl = (shape === 'line' ? drawLine : drawPoly)(g, t, b, cls, { kind, index: i });
       if (opts && opts.isRemoved && opts.isRemoved(kind, i)) shapeEl.classList.add('is-removed');
+      drawLabel(g, t, b, MARK_LABEL[kind] || kind);
     });
   }
 
@@ -157,6 +172,7 @@ export function renderMap(svg, map, t, opts) {
       } else {
         drawPoly(g, t, b, 'ov-carpet', { carpet: c.id });
       }
+      drawLabel(g, t, b, MARK_LABEL.carpet);
     }
   }
 
@@ -165,7 +181,7 @@ export function renderMap(svg, map, t, opts) {
     const g = group(svg, 'ov-furniture');
     for (const f of map.furniture) {
       const b = itemBox(f);
-      if (b) drawPoly(g, t, b, 'ov-furn' + (f.hidden ? ' is-hidden' : ''), { furniture: f.id });
+      if (b) { drawPoly(g, t, b, 'ov-furn' + (f.hidden ? ' is-hidden' : ''), { furniture: f.id }); drawLabel(g, t, b, MARK_LABEL.furniture); }
     }
   }
 
@@ -201,6 +217,7 @@ export function renderStaged(svg, items, t) {
     const shape = (LISTS[e.kind] && LISTS[e.kind][1]) || 'box';
     if (shape === 'line') drawLine(g, t, b, 'ov-pending-shape ov-pending-line', { staged: e.id });
     else drawPoly(g, t, b, 'ov-pending-shape', { staged: e.id });
+    drawLabel(g, t, b, MARK_LABEL[e.kind] || e.kind, 'ov-mark-label-staged');
   }
 }
 
