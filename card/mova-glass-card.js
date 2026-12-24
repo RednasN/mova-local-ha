@@ -1,5 +1,5 @@
 // mova-glass-card: Home Assistant card for the MOVA V50 Ultra (mova-local add-on). One file, no dependency.
-const VERSION = "0.1.36";
+const VERSION = "0.1.37";
 
 const STYLE = `
 :host{display:block;height:100%}
@@ -1292,9 +1292,9 @@ const HTML = `
       </div>
       <div class="ticks t">${SUCTION.map(([k, l], i) => `<span data-o="${k}" style="left:${(i * 100 / 3).toFixed(2)}%">${l}</span>`).join("")}</div>
     </div>
-    <div class="lg panel cg" hidden aria-label="CleanGenius">
+    <div class="lg panel cg" hidden role="group" aria-label="CleanGenius">
       <span class="cgl t">CleanGenius</span>
-      <div class="seg cgs" role="radiogroup" aria-label="CleanGenius"><span class="lg well"></span><span class="lg lens"></span></div>
+      <div class="seg cgs" role="radiogroup" aria-label="CleanGenius level"><span class="lg well"></span><span class="lg lens"></span></div>
       <div class="seg cgm" role="radiogroup" aria-label="CleanGenius mode" hidden><span class="lg well"></span><span class="lg lens"></span></div>
     </div>
   </section>
@@ -1564,18 +1564,22 @@ class MovaGlassCard extends CardBase {
   _layout() {
     const scr = this.$(".screen"), W = this._W, H = this._H, phone = this._phone;
     const mach = this.$(".machine"), sa = this.$(".stacts"), gd = this.$(".ground"), main = this.$(".main"), dock = this.$(".dock");
+    // CleanGenius panel floats above the dock (bottom:calc(100% + 10px)) in the non-phone layouts, so it is not part of
+    // dock.offsetHeight there: reserve its band so the map panel and the station buttons clear it. On phone/cover it is an
+    // in-flow dock child, already counted in dock.offsetHeight, so cgRes is 0 there (avoid double-counting).
+    const cgEl = this.$(".cg"), cgRes = (!phone && cgEl && !cgEl.hidden && cgEl.offsetHeight) ? cgEl.offsetHeight + 10 : 0;
     let mw, mx, my;
     if (this._tall) { // portrait: station top right under the title, its buttons on the same floor line at the left, panel full width below
       const st = this.$(".state"), h1 = st.querySelector("h1");
       mw = Math.min(165, W * .25); mx = W - 32 - mw / 2; my = st.offsetTop + h1.offsetTop + h1.offsetHeight + 14;
       st.style.maxWidth = (mx - mw / 2 - 56) + "px";
-      main.style.left = ""; main.style.bottom = (dock.offsetHeight + 34) + "px"; main.style.top = Math.round(my + mw * 1.2056 * .985 + 30) + "px";
+      main.style.left = ""; main.style.bottom = (dock.offsetHeight + 34 + cgRes) + "px"; main.style.top = Math.round(my + mw * 1.2056 * .985 + 30) + "px";
     } else if (!phone) {
       const cmp = scr.classList.contains("compact"); // Duo open on its side: a wider left column for a bigger station (0.1.17)
       const mainL = Math.round(W >= 1200 ? Math.max(W * .506, W - 760) : W * (cmp ? .5 : .47));
-      main.style.left = mainL + "px"; main.style.bottom = (dock.offsetHeight + 38) + "px";
+      main.style.left = mainL + "px"; main.style.bottom = (dock.offsetHeight + 38 + cgRes) + "px";
       this.$(".state").style.maxWidth = (mainL - 60) + "px"; // before measuring it: the subtitle wraps on the Duo
-      const dockTop = H - 20 - dock.offsetHeight, stateBottom = this.$(".state").offsetTop + this.$(".state").offsetHeight;
+      const dockTop = H - 20 - dock.offsetHeight - cgRes, stateBottom = this.$(".state").offsetTop + this.$(".state").offsetHeight;
       const top = stateBottom + (cmp ? 4 : 28), feetMax = dockTop - (cmp ? 10 + 40 + 8 : 24 + 44 + 22); // compact: tight gaps, a bigger station (0.1.21) // station buttons (44, compact 40) sit 22 (14) below the feet, 24 (16) above the dock
       mw = Math.min(520, (feetMax - top) / (1.2056 * .985), mainL - 80);
       mx = cmp ? mainL / 2 : Math.max(mw / 2 + 40, Math.min(320, mainL / 2)); my = top + Math.max(0, (feetMax - top - mw * 1.2056 * .985) / 2); // compact: centred between the screen edge and the panel
@@ -1688,6 +1692,7 @@ class MovaGlassCard extends CardBase {
     if ((["compact", "low", "cover"].some((c) => scr.classList.contains(c))) && this._W) { const sh = this.$(".state").offsetHeight; if (sh !== this._stH) { this._stH = sh; this._layout(); force = true; } } // the wrapped title or subtitle moved the station
     this._station(ph, docked);
     this._dock(ph);
+    if (this._cgDirty) { this._cgDirty = false; this._layout(); force = true; } // CleanGenius visibility changed: re-lay out once (guarded, no loop)
     this._mapPane(ph, docked, force);
     this._dnd();
     this._drivePane(ph);
@@ -1771,6 +1776,11 @@ class MovaGlassCard extends CardBase {
       fill(this.$(".seg.cgs"), cg.opts, CG_LABEL, "cg", cg.cur, cg.show);
       fill(this.$(".seg.cgm"), cg.modeOpts, CGM_LABEL, "cgm", cg.modeCur, cg.showMode);
     }
+    // whether CleanGenius shows (panel) and its sub-mode row drives the reserved band (non-phone) and the dock column height
+    // (phone/cover); when it changes between renders, flag a one-shot re-layout so the station/map stay sized to it (FIX 2).
+    const cgSig = cg.show + "|" + cg.showMode;
+    if (this._W && this._cgSig != null && this._cgSig !== cgSig) this._cgDirty = true;
+    this._cgSig = cgSig;
     // suction (committed on release)
     const sl = this.$(".slider"), sOk = on && this.ok("suction"), sv = this.sv("suction"), si = Math.max(0, SUCTION.findIndex((s) => s[0] === sv));
     sl.classList.toggle("disabled", !sOk); sl.setAttribute("aria-disabled", !sOk); sl.tabIndex = sOk ? 0 : -1;
