@@ -41,5 +41,33 @@ export function createStaging(baseline) {
     return e ? { map_id, ...e.payload } : { map_id };
   }
 
-  return { add, remove, undo, items, buildBody };
+  // Build the list of {kind, body} requests to apply, with correct per-route semantics so
+  // multiple per-room edits are NOT collapsed by kind:
+  //  - list kinds + carpet -> one full-list body (with map_id)
+  //  - room_order -> one {order} (api/rooms/order, no map_id)
+  //  - room_settings / room_floor -> one per edit, no map_id (api/rooms/*)
+  //  - other single-shot (room_rename/type/hidden, wall_move, x_*) -> one per edit, with map_id
+  function buildEdits() {
+    const out = [];
+    const mergedDone = new Set();
+    for (const e of edits) {
+      const k = e.kind;
+      if (LIST_KEY[k] || k === 'carpet') {
+        if (!mergedDone.has(k)) { mergedDone.add(k); out.push({ kind: k, body: buildBody(k) }); }
+      } else if (k === 'room_order') {
+        if (!mergedDone.has(k)) {
+          mergedDone.add(k);
+          const last = [...edits].reverse().find((x) => x.kind === 'room_order');
+          out.push({ kind: k, body: { ...last.payload } });
+        }
+      } else if (k === 'room_settings' || k === 'room_floor') {
+        out.push({ kind: k, body: { ...e.payload } });
+      } else {
+        out.push({ kind: k, body: { map_id: baseline.map_id, ...e.payload } });
+      }
+    }
+    return out;
+  }
+
+  return { add, remove, undo, items, buildBody, buildEdits };
 }

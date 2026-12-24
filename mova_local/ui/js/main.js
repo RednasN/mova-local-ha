@@ -103,8 +103,7 @@ async function boot() {
     busy = true; drawStaging();
     const sig0 = mapSig(map);
     try {
-      const kinds = [...new Set(items.map((e) => e.kind))];
-      const edits = kinds.map((kind) => ({ kind, body: staging.buildBody(kind) }));
+      const edits = staging.buildEdits();
       const res = await runQueue(edits, { api, report: (s) => panels.renderStatus(statusEl, s) });
       if (res.done) {
         const m = await waitForMapChange(sig0, edits.length);

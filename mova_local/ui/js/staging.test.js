@@ -70,3 +70,26 @@ test('item without raw or box throws', () => {
   s.add({ id: '1', kind: 'no_go', payload: { item: { foo: 1 } }, label: 'x' });
   assert.throws(() => s.buildBody('no_go'), /no raw or box/);
 });
+
+test('buildEdits does not collapse per-room single-shot edits', () => {
+  const s = createStaging({ map_id: 7 });
+  s.add({ id: '1', kind: 'room_rename', payload: { room: 1, name: 'A' }, label: 'x' });
+  s.add({ id: '2', kind: 'room_rename', payload: { room: 2, name: 'B' }, label: 'y' });
+  const edits = s.buildEdits();
+  assert.equal(edits.length, 2);
+  assert.deepEqual(edits.map((e) => e.body.room), [1, 2]);
+  assert.ok(edits.every((e) => e.body.map_id === 7));
+});
+
+test('buildEdits: room_order has no map_id; list kinds merge', () => {
+  const s = createStaging({ map_id: 7, lists: { no_go: [] } });
+  s.add({ id: '1', kind: 'room_order', payload: { order: [2, 1] }, label: 'o' });
+  s.add({ id: '2', kind: 'no_go', payload: { item: { box: [0, 0, 1, 1] } }, label: 'z' });
+  s.add({ id: '3', kind: 'no_go', payload: { item: { box: [2, 2, 3, 3] } }, label: 'z2' });
+  const edits = s.buildEdits();
+  const order = edits.find((e) => e.kind === 'room_order');
+  const nogo = edits.find((e) => e.kind === 'no_go');
+  assert.deepEqual(order.body, { order: [2, 1] });
+  assert.equal('map_id' in order.body, false);
+  assert.equal(nogo.body.no_go.length, 2);
+});
