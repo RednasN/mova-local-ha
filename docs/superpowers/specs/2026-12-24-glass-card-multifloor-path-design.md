@@ -89,7 +89,7 @@ Match the card's **native** look (the PR #60 screenshot): the realistic floor pl
 
 ## 9. First concrete steps (for the plan)
 
-1. **R1 spike:** read the live `tr` from the L40s, decode, verify. Decide: adopt PR #60's decoder as-is or adapt.
+1. **R1 spike:** read the live `tr` tail key from the L40s during a short clean, decode it, and overlay it on the plan to verify units + step letters. Record the finding — a raw `tr` sample, the decoded path, and the decision (adopt PR #60's decoder as-is, or adapt it, and how) — in `docs/superpowers/reference/mova-tr-path-r1.md`, mirroring the editor's `mova-layout-r1.md`. Nothing downstream is built on the path until this doc says the decoder is correct for this robot.
 2. Cherry-pick PR #60's path pieces onto `phase1-editor` (or a new branch off it); resolve conflicts with the editor changes.
 3. Add `plan.py` + `/api/map/plan` (+ `/plans`); make `export_plan.py` a wrapper.
 4. Add the `rest_command`s in `docs/ha/`.
