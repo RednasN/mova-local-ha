@@ -125,7 +125,8 @@ async function boot() {
       panels.renderStatus(statusEl, { phase: 'error', index: 0, total: 1, error: e });
     } finally {
       busy = false; refresh();
-      wallStaged.clear(); drawWalls();
+      if (!staging.items().length) wallStaged.clear();
+      drawWalls(); drawBackup(); drawFloor();
       typeStaged = false;
       drawRoomPanel(); drawActiveMap();
       if (selectedRoom != null) {
