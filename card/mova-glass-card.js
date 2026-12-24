@@ -1,5 +1,5 @@
 // mova-glass-card: Home Assistant card for the MOVA V50 Ultra (mova-local add-on). One file, no dependency.
-const VERSION = "0.1.31";
+const VERSION = "0.1.32";
 
 const STYLE = `
 :host{display:block;height:100%}
@@ -332,6 +332,11 @@ svg.g{width:20px;height:20px;flex:none;fill:currentColor}
 .phone .banner .more{display:none}
 .banner{color:#2a1700}
 .banner::before{background:linear-gradient(rgba(255,179,64,.94),rgba(255,179,64,.94))!important} /* dark text on amber: white on amber is about 3:1 */
+.floors{position:absolute;left:0;top:0;z-index:4;display:none;gap:2px;padding:3px;max-width:calc(100% - 64px);overflow-x:auto;scrollbar-width:none}
+.floors.on{display:flex}
+.floors .fl{position:relative;flex:none;border:0;background:none;color:var(--label2);font:inherit;font-size:13px;font-weight:600;height:30px;padding:0 12px;border-radius:999px;display:inline-flex;align-items:center;gap:6px;white-space:nowrap;cursor:pointer;text-shadow:var(--txtsh)}
+.floors .fl.on{color:var(--label);background:var(--fill-on);box-shadow:var(--on-shadow)}
+.floors .fl i{width:6px;height:6px;border-radius:50%;background:var(--green);flex:none}
 .hint{position:absolute;left:50%;top:0;transform:translateX(-50%);font-size:13px;font-weight:600;color:var(--label2);display:none;white-space:nowrap}
 .zoning .hint{display:block}
 .pfoot{position:absolute;left:6px;right:6px;bottom:0;height:34px;display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:13.5px;font-weight:500;color:var(--label2)}
@@ -650,7 +655,8 @@ function inPoly(x, y, poly) {
 function buildModel(cfg) {
   const p = cfg.plan;
   if (!p || !Array.isArray(p.rooms) || !p.rooms.length) return null;
-  const names = cfg.room_names || {}, lp = cfg.label_points || {}, hide = new Set((cfg.hide_furniture || []).map(Number));
+  const mc = resolveMapConfig(cfg, p.map_id); // per-map overrides (cfg.maps[map_id]) over the flat keys
+  const names = mc.room_names, lp = mc.label_points, hide = new Set(mc.hide_furniture.map(Number));
   const rooms = p.rooms.filter((r) => Array.isArray(r.poly) && r.poly.length > 2).map((r) => {
     const poly = r.poly.map((v) => [+v[0], +v[1]]);
     const walls = r.poly.map((v, i) => { const n = r.poly[(i + 1) % r.poly.length]; return [+v[0], +v[1], +n[0], +n[1], +(v[2] || 0)]; });
@@ -660,7 +666,7 @@ function buildModel(cfg) {
   if (!rooms.length) return null;
   const box = (f) => ({ ...f, x0: f.x - f.w / 2, x1: f.x + f.w / 2, y0: f.y - f.h / 2, y1: f.y + f.h / 2 });
   const furniture = (p.furniture || []).filter((f) => !hide.has(+f.id)).map(box)
-    .concat((cfg.fixtures || []).map((f) => box({ ...f, type: f.kind === "double_vanity" ? "vanity" : f.kind, name: f.kind })));
+    .concat(mc.fixtures.map((f) => box({ ...f, type: f.kind === "double_vanity" ? "vanity" : f.kind, name: f.kind })));
   let minX = 1e9, maxX = -1e9, minY = 1e9, maxY = -1e9;
   rooms.forEach((r) => r.poly.forEach(([x, y]) => { minX = Math.min(minX, x); maxX = Math.max(maxX, x); minY = Math.min(minY, y); maxY = Math.max(maxY, y); }));
   return { map_id: p.map_id, rooms, doors: p.doors || [], furniture, charger: p.charger || null, minX, maxX, minY, maxY, HW: maxX - minX, HH: maxY - minY };
@@ -684,6 +690,37 @@ function choosePlan(cache, activeMapId, lastPlan, staticPlan) {
   if (activeMapId != null && cache && cache[String(activeMapId)]) return cache[String(activeMapId)];
   if (lastPlan) return lastPlan;
   return staticPlan || null;
+}
+
+// ---------- floor chip + per-map config: pure helpers (unit-tested) ----------
+// Per-map overrides. Schema: cfg.maps = { "<map_id>": { room_names, label_points, fixtures, hide_furniture } }.
+// Each key resolves per key: maps[map_id][key] if present, else the flat cfg[key] (the old single-map form, now a default).
+// An explicit empty value in a map's entry (e.g. room_names: {}) opts that map out of the flat default.
+function resolveMapConfig(cfg, mapId) {
+  const c = cfg || {}, per = c.maps && typeof c.maps === "object" && mapId != null ? c.maps[String(mapId)] : null, e = per && typeof per === "object" ? per : {};
+  const pick = (k, d) => { const v = e[k] !== undefined ? e[k] : c[k]; return v == null ? d : v; };
+  const arr = (v) => (Array.isArray(v) ? v : []), obj = (v) => (v && typeof v === "object" && !Array.isArray(v) ? v : {});
+  return { room_names: obj(pick("room_names")), label_points: obj(pick("label_points")), fixtures: arr(pick("fixtures")), hide_furniture: arr(pick("hide_furniture")) };
+}
+// Which map is displayed: the user's chip choice if any, else the active map. Ids compare as strings.
+function viewedMapId(activeId, selId) {
+  if (selId != null) return String(selId);
+  return activeId != null ? String(activeId) : null;
+}
+// True when the displayed map is the one the robot is on (live position, rooms done, trail and cleaning commands apply).
+function isViewingActive(activeId, selId) { return selId == null || String(selId) === String(activeId); }
+// Rule when the active map changes under the user: drop the manual choice and follow the robot again.
+function followSel(prevActive, nextActive, selId) {
+  if (selId != null && prevActive != null && nextActive != null && String(prevActive) !== String(nextActive)) return null;
+  return selId;
+}
+// Chips for mova_map_active's maps[]; null when there is nothing to choose (fewer than two maps).
+function floorChips(maps, activeId, viewedId) {
+  if (!Array.isArray(maps)) return null;
+  const list = maps.filter((m) => m && m.map_id != null);
+  if (list.length < 2) return null;
+  const act = activeId != null ? String(activeId) : (list.find((m) => m.selected) || {}).map_id;
+  return list.map((m, i) => ({ id: String(m.map_id), name: String(m.name || `Floor ${i + 1}`), active: String(m.map_id) === String(act), viewed: String(m.map_id) === String(viewedId != null ? viewedId : act) }));
 }
 
 // ---------- plan drawing (the mockup's lit model), parametrized by the model ----------
@@ -1115,6 +1152,7 @@ const HTML = `
           <button class="lg round rbtn" data-act="vol" aria-label="Robot volume" aria-expanded="false">${svg("vol")}</button>
         </div>
         <div class="lg volpop" role="dialog" aria-label="Robot volume"><span>Volume</span><input type="range" min="0" max="100" step="1" aria-label="Robot volume"><b></b></div>
+        <div class="lg floors" role="group" aria-label="Floor"></div>
         <div class="lg banner" role="status">Plan out of date<span class="more">: export it again</span></div>
         <div class="hint t">Drag a rectangle on the plan</div>
       </div>
@@ -1207,6 +1245,7 @@ class MovaGlassCard extends CardBase {
     Object.keys(TANKS).forEach((k) => { if (k !== "mop_pad") this._e[k] = id("sensor", k); });
     CARE.forEach(([k]) => { this._e[k] = id("sensor", `${k}_left`); this._e[k + "_h"] = id("sensor", `${k}_time_left`); });
     this._M = buildModel(config); // static plan: the initial model + the fallback when auto-load is unavailable
+    this._maps = []; this._mapsKey = null; this._viewSel = null; this._seenActive = null; this._activeRest = null;
     this._plans = {}; this._loaded = null; this._lastPlan = null; this._loading = false; clearTimeout(this._planT);
     this._planKey = null; this._sel = []; this._zone = null;
     if (this._root) this._full();
@@ -1252,7 +1291,7 @@ class MovaGlassCard extends CardBase {
   ok(k) { return !BAD.has(this.sv(k)); }
   num(k) { const v = parseFloat(this.sv(k)); return Number.isFinite(v) ? v : null; }
   attr(k, a) { const s = this.st(k); return s && s.attributes ? s.attributes[a] : undefined; }
-  roomName(id, fallback) { const r = this._M && this._M.rooms.find((x) => x.id === +id); if (r) return r.name; const n = this._cfg.room_names || {}; return n[id] || n[String(id)] || nice(fallback || (id != null ? `Room ${id}` : "")); }
+  roomName(id, fallback) { const live = isViewingActive(this._activeId(), this._viewSel), r = live && this._M && this._M.rooms.find((x) => x.id === +id); if (r) return r.name; const n = resolveMapConfig(this._cfg, this._activeId()).room_names; return n[id] || n[String(id)] || nice(fallback || (id != null ? `Room ${id}` : "")); }
   get online() { return this.ok("vac"); }
   call(pk, domain, service, data, target) {
     if (!this._hass || !this.online || (pk && this._pend[pk])) return false; // a second tap while sending is ignored
@@ -1273,15 +1312,58 @@ class MovaGlassCard extends CardBase {
   _maybeLoadPlan() {
     if (!this._hass || !this._cfg) return;
     const mapId = this.attr("map", "map_id"), updatedAt = this.attr("map", "updated_at");
+    const aid = this._activeId(), nsel = followSel(this._seenActive, aid, this._viewSel);
+    if (aid != null) this._seenActive = aid;
+    if (nsel !== this._viewSel) { this._viewSel = nsel; this._sel = []; this._zone = null; this._rebuildModel(); } // active map changed: follow the robot again
+    if (this._mapsKey !== String(mapId)) { this._mapsKey = String(mapId); this._loadMaps(); } // saved maps for the floor chip
     const dec = planLoadDecision({ mapId, updatedAt }, this._loaded);
     if (!dec.load) return;
     clearTimeout(this._planT); // debounce a burst of hass updates into one fetch
     this._planT = setTimeout(() => this._loadPlan(dec.mapId, updatedAt), 400);
   }
+  _activeId() { const a = this.attr("map", "map_id"); return a != null ? String(a) : this._activeRest != null ? String(this._activeRest) : null; }
+  // The saved maps for the floor chip, from rest_command.mova_map_active. Never throws; a missing service just means no chip.
+  async _loadMaps() {
+    if (!this._hass || !this._cfg) return;
+    const r = await this._rest("mova_map_active", {});
+    if (!r.ok || !r.body) return;
+    this._maps = Array.isArray(r.body.maps) ? r.body.maps : [];
+    this._activeRest = r.body.selected != null ? r.body.selected : null;
+    this._update(true);
+  }
+  // Tap on a floor chip: show that map's plan (the active map's chip returns to following the robot).
+  _pickFloor(id) {
+    const aid = this._activeId();
+    this._viewSel = String(id) === aid ? null : String(id);
+    this._sel = []; this._zone = null; if (this._zoning) this._zoneMode(false);
+    const v = viewedMapId(aid, this._viewSel);
+    if (this._viewSel != null && !this._plans[v]) this._loadPlan(v, undefined, true);
+    else { this._rebuildModel(); this._planKey = null; this._update(true); }
+  }
+  _renderFloors() {
+    const el = this.$(".floors"); if (!el) return;
+    const aid = this._activeId(), chips = floorChips(this._maps, aid, viewedMapId(aid, this._viewSel)), key = chips ? JSON.stringify(chips) : "";
+    el.classList.toggle("on", !!chips);
+    if (el.dataset.k === key) return; el.dataset.k = key;
+    el.innerHTML = chips ? chips.map((c) => `<button class="fl${c.viewed ? " on" : ""}" data-act="floor" data-id="${esc(c.id)}" aria-pressed="${c.viewed}" aria-label="${esc(c.name)}${c.active ? ", the robot is here" : ""}">${c.active ? "<i></i>" : ""}${esc(c.name)}</button>`).join("") : "";
+  }
   // Fetch one map's plan, cache it per map_id, and rebuild the model. Never throws; on failure keeps the last good plan.
-  async _loadPlan(mapId, updatedAt) {
+  // view=true: a floor the user picked (not the active map): cached only, never touches the active-map bookkeeping.
+  async _loadPlan(mapId, updatedAt, view) {
     if (!this._hass || !this._cfg) return;
     const reqId = mapId == null ? null : String(mapId);
+    if (view) {
+      const vt = this._viewReq = (this._viewReq || 0) + 1;
+      this._loading = true; this._update();
+      const r = await this._rest("mova_map_plan", { map_id: mapId });
+      if (vt !== this._viewReq) return;
+      this._loading = false;
+      const plan = r.ok && r.body && Array.isArray(r.body.rooms) && r.body.rooms.length ? r.body : null;
+      if (plan) { this._plans[reqId] = plan; if (plan.map_id != null) this._plans[String(plan.map_id)] = plan; }
+      else if (this._viewSel === reqId) this._viewSel = null; // could not load it: fall back to the active map
+      this._rebuildModel(); this._planKey = null; this._update(true);
+      return;
+    }
     const tok = this._planReq = (this._planReq || 0) + 1; // stale-response guard
     this._loaded = { mapId: reqId, updatedAt }; // optimistic: a duplicate burst for the same map won't refetch
     this._loading = true; this._update();        // banner becomes a transient loading state
@@ -1299,7 +1381,11 @@ class MovaGlassCard extends CardBase {
     this._rebuildModel();
     this._update(true);
   }
-  _activePlan() { return choosePlan(this._plans, this.attr("map", "map_id"), this._lastPlan, this._cfg && this._cfg.plan); }
+  _activePlan() {
+    const aid = this._activeId();
+    if (isViewingActive(aid, this._viewSel)) return choosePlan(this._plans, this.attr("map", "map_id"), this._lastPlan, this._cfg && this._cfg.plan);
+    return this._plans[viewedMapId(aid, this._viewSel)] || null; // a picked floor: only its own plan, never the active one
+  }
   _rebuildModel() {
     const plan = this._activePlan();
     if (!plan) return;                     // nothing to build: keep the setup screen / last model
@@ -1609,9 +1695,11 @@ class MovaGlassCard extends CardBase {
       case "empty": this.call("empty", "button", "press", {}, { entity_id: E.btnEmpty }); break;
       case "dnd": if (this.ok("dnd")) this.call("dnd", "switch", this.sv("dnd") === "on" ? "turn_off" : "turn_on", {}, { entity_id: E.dnd }); break;
       case "vol": { const p = this.$(".volpop"), open = !p.classList.contains("on"); p.classList.toggle("on", open); b.setAttribute("aria-expanded", open); this._update(true); break; }
+      case "floor": this._pickFloor(b.dataset.id); break;
       case "zone": this._zoneMode(!this._zoning); break;
       case "unsel": this._sel = []; this._zone = null; this._update(true); break;
       case "clean":
+        if (!isViewingActive(this._activeId(), this._viewSel)) break; // room ids of another floor must not reach the robot
         if (this._zone) {
           const z = this._zone, box = [Math.min(z[0], z[2]), Math.min(z[1], z[3]), Math.max(z[0], z[2]), Math.max(z[1], z[3])].map(Math.round);
           if (this.call("clean", "vacuum", "send_command", { command: "clean_zone", params: { zones: [box] } }, vac)) { this._zone = null; this._zoneMode(false); }
@@ -1640,7 +1728,7 @@ class MovaGlassCard extends CardBase {
   _bindPlan() {
     const ov = this.$(".ov");
     const pt = (ev) => { const r = ov.getBoundingClientRect(); return [ev.clientX - r.left, ev.clientY - r.top]; };
-    ov.addEventListener("pointerdown", (ev) => { if (!this._M || !this._PS) return; this._pd = { id: ev.pointerId, a: pt(ev), b: pt(ev) }; if (this._zoning) { ov.setPointerCapture(ev.pointerId); ev.preventDefault(); } });
+    ov.addEventListener("pointerdown", (ev) => { if (!this._M || !this._PS || !isViewingActive(this._activeId(), this._viewSel)) return; this._pd = { id: ev.pointerId, a: pt(ev), b: pt(ev) }; if (this._zoning) { ov.setPointerCapture(ev.pointerId); ev.preventDefault(); } });
     ov.addEventListener("pointermove", (ev) => {
       if (!this._pd || this._pd.id !== ev.pointerId) return; this._pd.b = pt(ev);
       if (this._zoning) { const [a, b] = [this._PW(...this._pd.a), this._PW(...this._pd.b)]; this._zone = [a[0], a[1], b[0], b[1]]; this._drawZone(); }
@@ -1675,31 +1763,35 @@ class MovaGlassCard extends CardBase {
     this.$(".planwrap").style.display = M ? "" : "none";
     if (!M) { setup.innerHTML = "<div><b>Waiting for the map plan.</b><br>The card auto-loads the active map's plan via the rest_command package; a static <b>plan:</b> in the card config is only a fallback.</div>"; this.$(".pfoot .f1").textContent = ""; this.$(".pfoot .f2").textContent = ""; return; }
     const mp = this._mapAttrs();
+    const live = this._live = isViewingActive(this._activeId(), this._viewSel); // false: showing another saved floor
+    this._renderFloors();
     // staleness: a known map id or room list that differs from the plan's. Unknown is not stale
     const roomIds = mp.rooms && typeof mp.rooms === "object" ? Object.keys(mp.rooms).map(String).sort().join() : null;
-    const mism = (mp.mapId != null && String(mp.mapId) !== String(M.map_id)) || (roomIds != null && roomIds !== M.rooms.map((r) => String(r.id)).sort().join());
+    const mism = live && ((mp.mapId != null && String(mp.mapId) !== String(M.map_id)) || (roomIds != null && roomIds !== M.rooms.map((r) => String(r.id)).sort().join()));
     const loading = !!this._loading;
     const stale = mism || loading; // the plan needs space for the banner while either shows
     const bn = this.$(".banner"), want = loading ? "up" : mism ? "stale" : "";
     bn.classList.toggle("on", loading || mism);
     if (bn.dataset.s !== want) { bn.dataset.s = want; if (want) bn.innerHTML = loading ? "Updating map…" : 'Plan out of date<span class="more">: export it again</span>'; }
     this.$('[data-act="vol"]').disabled = !this.online;
-    this.$('[data-act="locate"]').disabled = !this.online;
-    this.$('[data-act="zone"]').disabled = !this.online;
-    this.$('.callout [data-act="clean"]').disabled = !this.online;
+    this.$('[data-act="locate"]').disabled = !this.online || !live;
+    this.$('[data-act="zone"]').disabled = !this.online || !live;
+    this.$('.callout [data-act="clean"]').disabled = !this.online || !live;
     const wrap = this.$(".planwrap"); if (!wrap.offsetWidth) { this._planKey = null; return; }
-    const robotIn = docked && this.online;
+    const robotIn = docked && this.online && live;
     const key = [wrap.clientWidth, wrap.clientHeight, robotIn, this._day, stale].join();
     if (key !== this._planKey) { this._planKey = key; this._drawPlan(robotIn, stale); }
     // trail: positions this card has seen while open, cleared when a new task starts
     const cleaning = ["cleaning", "paused", "returning"].includes(ph.key);
     if (cleaning && !this._wasCleaning) this._trail = [];
     this._wasCleaning = cleaning;
-    if (cleaning && mp.pos) { const l = this._trail[this._trail.length - 1]; if (!l || l[0] !== +mp.pos.x || l[1] !== +mp.pos.y) this._trail.push([+mp.pos.x, +mp.pos.y]); }
-    this._overlay(ph, mp, docked);
+    if (cleaning && live && mp.pos) { const l = this._trail[this._trail.length - 1]; if (!l || l[0] !== +mp.pos.x || l[1] !== +mp.pos.y) this._trail.push([+mp.pos.x, +mp.pos.y]); }
+    this._overlay(ph, live ? mp : { ...mp, pos: null, done: [] }, docked); // another floor: no live position, no done rooms
     const f1 = this.$(".pfoot .f1"), f2 = this.$(".pfoot .f2");
     const rid = this.attr("room", "room_id");
-    if (cleaning) {
+    if (!live) {
+      f1.innerHTML = `<b>${M.rooms.length} rooms</b> · saved map, the robot is on another floor`; f2.innerHTML = "";
+    } else if (cleaning) {
       f1.innerHTML = `<b>${esc(ph.title)}</b>${this.ok("room") && rid != null ? " · " + esc(this.roomName(rid, this.attr("room", "room_name"))) : ""}`;
       f2.innerHTML = [this.ok("area") && `<b>${Math.round(this.num("area"))} m²</b>`, this.ok("time") && `<b>${Math.round(this.num("time"))} min</b>`].filter(Boolean).join(" · ");
     } else {
@@ -1750,12 +1842,12 @@ class MovaGlassCard extends CardBase {
   _P(poly) { return "M" + poly.map(([x, y]) => this._SP(x, y).map((v) => v.toFixed(1)).join(",")).join("L") + "Z"; }
   _overlay(ph, mp, docked) {
     const M = this._M, PS = this._PS; if (!PS) return;
-    const cur = ["cleaning", "paused", "returning"].includes(ph.key) && this.ok("room") ? +this.attr("room", "room_id") : null;
+    const cur = this._live !== false && ["cleaning", "paused", "returning"].includes(ph.key) && this.ok("room") ? +this.attr("room", "room_id") : null;
     const fx = this.$(".ov .fx"), sels = this.$(".ov .sels"), rob = this.$(".ov .robot");
     // done rooms: a faint clean sheen
     fx.innerHTML = `<defs><linearGradient id="sheen" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".16"/><stop offset=".42" stop-color="#fff" stop-opacity=".05"/><stop offset=".5" stop-color="#fff" stop-opacity=".2"/><stop offset=".58" stop-color="#fff" stop-opacity=".05"/><stop offset="1" stop-color="#fff" stop-opacity=".12"/></linearGradient></defs>`
       + M.rooms.filter((r) => mp.done.includes(r.id)).map((r) => `<path d="${this._P(r.poly)}" fill="url(#sheen)"/>`).join("")
-      + (this._trail.length > 1 ? (() => { const d = "M" + this._trail.map(([x, y]) => this._SP(x, y).map((v) => v.toFixed(1)).join(",")).join("L"); return `<path d="${d}" fill="none" stroke="#fff" stroke-opacity=".10" stroke-width="${300 * PS}" stroke-linejoin="round" stroke-linecap="round"/><path d="${d}" fill="none" stroke="#bfe0ff" stroke-opacity=".55" stroke-width="3.2" stroke-linejoin="round" stroke-linecap="round"/><path d="${d}" fill="none" stroke="#fff" stroke-opacity=".8" stroke-width="1.2" stroke-linejoin="round" stroke-linecap="round"/>`; })() : "");
+      + (this._live !== false && this._trail.length > 1 ? (() => { const d = "M" + this._trail.map(([x, y]) => this._SP(x, y).map((v) => v.toFixed(1)).join(",")).join("L"); return `<path d="${d}" fill="none" stroke="#fff" stroke-opacity=".10" stroke-width="${300 * PS}" stroke-linejoin="round" stroke-linecap="round"/><path d="${d}" fill="none" stroke="#bfe0ff" stroke-opacity=".55" stroke-width="3.2" stroke-linejoin="round" stroke-linecap="round"/><path d="${d}" fill="none" stroke="#fff" stroke-opacity=".8" stroke-width="1.2" stroke-linejoin="round" stroke-linecap="round"/>`; })() : "");
     sels.innerHTML = (cur != null && M.rooms.some((r) => r.id === cur) ? `<path class="cur" d="${this._P(M.rooms.find((r) => r.id === cur).poly)}"/>` : "")
       + this._sel.map((id) => M.rooms.find((r) => r.id === id)).filter(Boolean).map((r) => `<path class="sel" d="${this._P(r.poly)}"/>`).join("");
     // robot out of the dock: blue dot with its heading
@@ -2085,4 +2177,4 @@ if (typeof customElements !== "undefined" && !customElements.get("mova-glass-car
   console.info(`%c MOVA-GLASS-CARD %c ${VERSION} `, "color:#fff;background:#0A84FF;font-weight:700", "color:#0A84FF;background:#fff");
 }
 
-export { planLoadDecision, choosePlan };
+export { planLoadDecision, choosePlan, resolveMapConfig, viewedMapId, isViewingActive, followSel, floorChips };

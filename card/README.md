@@ -7,7 +7,7 @@ It reads the entities the add-on publishes (`<domain>.<entity_prefix>_<suffix>`)
 ## Install
 
 1. Copy this `card/` folder to `/config/www/mova-glass/`. The card loads `station.png` from the folder it is served from, so keep the two files together.
-2. Settings > Dashboards > three-dot menu > Resources > Add resource: URL `/local/mova-glass/mova-glass-card.js?v=0.1.31`, type JavaScript module. Change `?v=` when you update the file, so browsers fetch the new one.
+2. Settings > Dashboards > three-dot menu > Resources > Add resource: URL `/local/mova-glass/mova-glass-card.js?v=0.1.32`, type JavaScript module. Change `?v=` when you update the file, so browsers fetch the new one.
 3. Add a card with the YAML from `config.example.yaml`, then replace its `plan` with your own (below).
 
 The browser console shows `MOVA-GLASS-CARD` and its version when it loaded.
@@ -42,12 +42,27 @@ When the robot's map changes (another map id, or other rooms), the card shows "P
 | `entities` | | override single entities: `{battery_level: sensor.x}` (key = suffix, `""` for the vacuum) |
 | `camera_entity` | `camera.<prefix>_realtime` | live video on the Drive tab |
 | `plan` | required | output of `export_plan.py` |
+| `maps` | | per-map overrides, keyed by map id (below) |
 | `room_names` | | `{"7": "Kitchen"}`: replaces the name of room 7 |
 | `label_points` | | `{"9": [x, y]}` in map mm: where a room's label and callout sit |
 | `hide_furniture` | | furniture ids to leave out of the drawing |
 | `fixtures` | | extra drawn items: `{kind: shower or double_vanity, room, x, y, w, h, angle}` in map mm |
 | `theme` | `auto` | `auto` follows Home Assistant's dark mode, or `day` / `evening` |
 | `height` | | CSS height of the card, e.g. `800px` |
+
+### Several maps (floors)
+
+With more than one saved map (and `rest_command.mova_map_active` installed) a floor chip appears at the top left of the plan. Tap a floor to view its saved plan; the green dot marks the floor the robot is on. On another floor the robot marker, live position, done rooms and the Clean/Zone/Locate buttons are off, because they only apply to the active map. When the robot's active map changes, the card goes back to following it.
+
+Room ids repeat across maps, so give each map its own overrides under `maps`, keyed by map id. `room_names`, `label_points`, `fixtures` and `hide_furniture` resolve per key: the map's entry if it has that key, else the flat key above (so an existing flat config keeps working for every map). An empty value in a map's entry (e.g. `room_names: {}`) opts that map out of the flat default.
+
+    maps:
+      "309":
+        room_names: {"1": "Kitchen", "2": "Living room"}
+        fixtures: [{kind: shower, room: 4, x: 1200, y: -800, w: 900, h: 900, angle: 0}]
+      "310":
+        room_names: {"1": "Bedroom"}
+        hide_furniture: [4]
 
 ## Layout
 
