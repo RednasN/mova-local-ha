@@ -111,17 +111,12 @@ class MapPage:
         self.routes = {("GET", "/map"): (_file("map.html"), "ingress"),
                        ("GET", "/map.css"): (_file("map.css"), "ingress"),
                        ("GET", "/map.js"): (_file("map.js"), "ingress"),
-                       ("GET", "/js/coords.js"): (_file("js/coords.js"), "ingress"),
-                       ("GET", "/js/snap.js"): (_file("js/snap.js"), "ingress"),
-                       ("GET", "/js/staging.js"): (_file("js/staging.js"), "ingress"),
-                       ("GET", "/js/queue.js"): (_file("js/queue.js"), "ingress"),
-                       ("GET", "/js/api.js"): (_file("js/api.js"), "ingress"),
-                       ("GET", "/js/render.js"): (_file("js/render.js"), "ingress"),
-                       ("GET", "/js/tools.js"): (_file("js/tools.js"), "ingress"),
-                       ("GET", "/js/panels.js"): (_file("js/panels.js"), "ingress"),
-                       ("GET", "/js/main.js"): (_file("js/main.js"), "ingress"),
                        ("GET", "/api/map"): (self._map, "ha"),
                        ("GET", "/api/map/image"): (self._image, "ha")}
+        # serve every ES module under /js/ (not the *.test.js files) so a new module never 404s
+        for _p in sorted((_DIR / "js").glob("*.js")):
+            if not _p.name.endswith(".test.js"):
+                self.routes[("GET", f"/js/{_p.name}")] = (_file(f"js/{_p.name}"), "ingress")
 
     def configs(self, ctx):
         return ()
