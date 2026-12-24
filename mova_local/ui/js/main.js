@@ -1,8 +1,11 @@
 // main.js — bootstrap. View-only first cut: load the map, render it, handle #12 and errors.
-// Tools, staging and panels are wired in later tasks.
 import { createApi } from './api.js';
 import { makeTransform } from './coords.js';
 import { renderMap } from './render.js';
+import { createStaging } from './staging.js';
+import { runQueue } from './queue.js';
+import { installTools } from './tools.js';
+import * as panels from './panels.js';
 
 const api = createApi(window.fetch.bind(window));
 
@@ -49,9 +52,62 @@ async function boot() {
   }
 
   clearMessage();
-  const t = makeTransform(map);
+  let t = makeTransform(map);
   renderMap(overlay, map, t); // render draws the map image into the SVG and crops to content
-  if (title) title.textContent = 'Kaart — ' + (map.name || ('Map ' + map.map_id));
+  if (title) title.textContent = 'Kaart \u2014 ' + (map.name || ('Map ' + map.map_id));
+
+  const railEl = document.getElementById('tool-rail');
+  const stagingEl = document.getElementById('staging');
+  const headEl = document.getElementById('staging-head');
+  const statusEl = document.getElementById('status');
+
+  let staging = createStaging(map);
+  let tool = 'no_go';
+  let busy = false;
+  // installTools reads the transform through this proxy so it follows refreshes after apply.
+  const coords = { mmToPx: (p) => t.mmToPx(p), pxToMm: (p) => t.pxToMm(p) };
+
+  function drawRail() { panels.renderToolRail(railEl, { onPick: (k) => { tool = k; drawRail(); }, active: tool }); }
+  function drawStaging() {
+    panels.renderStaging(stagingEl, headEl, staging.items(), {
+      busy,
+      onApply: apply,
+      onUndo: () => { staging.undo(); drawStaging(); },
+      onRemove: (id) => { staging.remove(id); drawStaging(); },
+    });
+  }
+
+  async function apply() {
+    const items = staging.items();
+    if (!items.length || busy) return;
+    busy = true; drawStaging();
+    try {
+      const kinds = [...new Set(items.map((e) => e.kind))];
+      const edits = kinds.map((kind) => ({ kind, body: staging.buildBody(kind) }));
+      const res = await runQueue(edits, { api, report: (s) => panels.renderStatus(statusEl, s) });
+      if (res.done) {
+        const m = await api.getMap();
+        if (m && m.map !== false) {
+          map = m; t = makeTransform(m);
+          renderMap(overlay, m, t);
+          staging = createStaging(m);
+        } else {
+          staging = createStaging(map);
+        }
+      }
+      // on failure the staged edits are kept so the user can retry; the status panel shows the error
+    } catch (e) {
+      panels.renderStatus(statusEl, { phase: 'error', index: 0, total: 1, error: e });
+    } finally {
+      busy = false; drawStaging();
+    }
+  }
+
+  installTools(overlay, {
+    coords, staging: { add: (e) => staging.add(e) }, onChange: drawStaging, getTool: () => tool,
+  });
+  drawRail();
+  drawStaging();
 }
 
 function escapeHtml(s) {
