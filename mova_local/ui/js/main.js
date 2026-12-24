@@ -2,7 +2,7 @@
 // Tools, staging and panels are wired in later tasks.
 import { createApi } from './api.js';
 import { makeTransform } from './coords.js';
-import { renderMap, mapImageUrl } from './render.js';
+import { renderMap } from './render.js';
 
 const api = createApi(window.fetch.bind(window));
 
@@ -50,8 +50,7 @@ async function boot() {
 
   clearMessage();
   const t = makeTransform(map);
-  if (img) img.src = mapImageUrl(map);
-  renderMap(overlay, map, t);
+  renderMap(overlay, map, t); // render draws the map image into the SVG and crops to content
   if (title) title.textContent = 'Kaart — ' + (map.name || ('Map ' + map.map_id));
 }
 

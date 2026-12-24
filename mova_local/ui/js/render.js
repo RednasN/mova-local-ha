@@ -53,11 +53,47 @@ const LISTS = {
   curtains: ['ov-curtain', 'line'], low_lying: ['ov-lowlying', 'box'],
 };
 
+// content bounding box in image pixels: rooms + floor plan + charger/robot, so the view
+// crops to the explored area instead of the full (mostly empty) robot map grid.
+function contentBBoxPx(map, t) {
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity, any = false;
+  const addMm = (x, y) => {
+    const q = t.mmToPx({ x, y });
+    if (q.x < minX) minX = q.x; if (q.y < minY) minY = q.y;
+    if (q.x > maxX) maxX = q.x; if (q.y > maxY) maxY = q.y; any = true;
+  };
+  const addBox = (b) => { addMm(b[0], b[1]); addMm(b[2], b[3]); };
+  for (const r of map.rooms || []) { const b = itemBox(r); if (b) addBox(b); }
+  const fp = map.floor_plan;
+  if (fp) {
+    for (const r of fp.rooms || []) for (const w of r.walls || []) { const b = itemBox(w); if (b) addBox(b); }
+    for (const d of fp.doors || []) { const b = itemBox(d); if (b) addBox(b); }
+  }
+  for (const k of ['charger', 'robot']) { const p = map[k]; if (p && num(p.x) && num(p.y)) addMm(p.x, p.y); }
+  return any ? { minX, minY, maxX, maxY } : null;
+}
+
 export function renderMap(svg, map, t) {
   svg.replaceChildren();
   if (!map || !map.map) return;
-  if (num(map.width) && num(map.height) && num(map.scale)) {
-    svg.setAttribute('viewBox', '0 0 ' + map.width * map.scale + ' ' + map.height * map.scale);
+  const W = map.width * map.scale, H = map.height * map.scale;
+  const full = num(map.width) && num(map.height) && num(map.scale);
+
+  // the map PNG, drawn inside the SVG so image and overlays share one viewBox and crop together
+  if (full) {
+    el('image', { href: mapImageUrl(map), x: 0, y: 0, width: W, height: H,
+      preserveAspectRatio: 'none', class: 'ov-map-img' }, svg);
+  }
+
+  // crop the view to the content (explored area) with a small margin, clamped to the image bounds
+  const bb = full ? contentBBoxPx(map, t) : null;
+  if (bb) {
+    const mx = Math.max(24, (bb.maxX - bb.minX) * 0.04), my = Math.max(24, (bb.maxY - bb.minY) * 0.04);
+    const x0 = Math.max(0, bb.minX - mx), y0 = Math.max(0, bb.minY - my);
+    const x1 = Math.min(W, bb.maxX + mx), y1 = Math.min(H, bb.maxY + my);
+    svg.setAttribute('viewBox', x0 + ' ' + y0 + ' ' + (x1 - x0) + ' ' + (y1 - y0));
+  } else if (full) {
+    svg.setAttribute('viewBox', '0 0 ' + W + ' ' + H);
   }
 
   // rooms: polygon from the mapimg box; a room without pixels has null coordinates and is skipped
