@@ -1,0 +1,30 @@
+# Home Assistant package for the card's auto-loaded map plan (rooms/doors/furniture) per saved map, and the
+# lightweight active-map lookup the card polls to follow the active floor (docs/ENTITIES.md, add-on /api/map/*).
+# Put it in /config/packages/ (with `homeassistant: packages: !include_dir_named packages`), then restart
+# Home Assistant or reload "RESTful commands". 127.0.0.1 is right when the add-on runs on the host network.
+#
+# The card calls these with `callService(..., returnResponse)` (the same pattern mova-glass-card already uses for
+# audio), so each must return the add-on's JSON body. No port needs exposing: the rest_command runs on the HA host,
+# which reaches the add-on on loopback.
+rest_command:
+  # The plan of one saved map. No `map_id` -> the selected (active) map. Returns 404 for a map without walls_info.
+  mova_map_plan:
+    url: >-
+      http://127.0.0.1:8099/api/map/plan{% if map_id is defined %}?map_id={{ map_id | int }}{% endif %}
+    method: get
+    timeout: 10
+
+  # Every saved map's plan at once: {"selected": <map_id>, "plans": {<map_id>: <plan>}}. Maps without walls_info
+  # are omitted. Heavier than mova_map_plan; the card uses it only to pre-cache all floors.
+  mova_map_plans:
+    url: http://127.0.0.1:8099/api/map/plans
+    method: get
+    timeout: 15
+
+  # Lightweight: {"selected", "name", "updated_at", "maps": [{map_id, name, selected}]}. Builds no plan. The card
+  # polls this (or the camera.<prefix>_map `map_id`/`updated_at` attributes) to know the active map + floor list and
+  # to decide when to re-fetch a plan.
+  mova_map_active:
+    url: http://127.0.0.1:8099/api/map/active
+    method: get
+    timeout: 10

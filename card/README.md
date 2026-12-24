@@ -16,6 +16,7 @@ Optional parts of the Drive tab:
 
 - Live video needs a camera entity, which the add-on does not create. Make one as in [docs/VIDEO.md §7](../docs/VIDEO.md) and set `camera_entity`.
 - Robot sound and talk call `rest_command.mova_listen` and `rest_command.mova_talk`. Add them with the package [docs/ha/mova_drive_audio.yaml](../docs/ha/mova_drive_audio.yaml). Without it, those buttons say "Not set up in Home Assistant".
+- The card loads the active map's plan automatically (no manual export) through `rest_command.mova_map_plan` / `mova_map_plans` / `mova_map_active`. Add them with the package [docs/ha/mova_map_plan.yaml](../docs/ha/mova_map_plan.yaml). The cleaning path (live + past runs) uses `rest_command.mova_map_path` from [docs/ha/mova_map_path.yaml](../docs/ha/mova_map_path.yaml). Without these, the card falls back to the static `plan:` below and shows no path.
 
 ## Floor plan
 
