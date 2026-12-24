@@ -93,3 +93,30 @@ test('buildEdits: room_order has no map_id; list kinds merge', () => {
   assert.equal('map_id' in order.body, false);
   assert.equal(nogo.body.no_go.length, 2);
 });
+
+test('removeBaseline excludes an existing item from the full-list body', () => {
+  const s = createStaging({ map_id: 7, lists: { no_go: [
+    { box: [0, 0, 1, 1], raw: [1, 1, 1, 1] },
+    { box: [2, 2, 3, 3], raw: [2, 2, 2, 2] },
+  ] } });
+  s.removeBaseline('no_go', 0);
+  assert.deepEqual(s.buildBody('no_go').no_go, [[2, 2, 2, 2]]);
+});
+
+test('buildEdits emits a list kind that only has a removal', () => {
+  const s = createStaging({ map_id: 7, lists: { no_go: [{ box: [0, 0, 1, 1], raw: [1, 1, 1, 1] }] } });
+  s.removeBaseline('no_go', 0);
+  const edits = s.buildEdits();
+  assert.equal(edits.length, 1);
+  assert.equal(edits[0].kind, 'no_go');
+  assert.deepEqual(edits[0].body.no_go, []);
+});
+
+test('items() lists removals and remove(rm:...) restores', () => {
+  const s = createStaging({ map_id: 7, lists: { no_go: [{ box: [0, 0, 1, 1], raw: [1, 1, 1, 1] }] } });
+  s.removeBaseline('no_go', 0);
+  assert.equal(s.items().filter((e) => e.removal).length, 1);
+  s.remove('rm:no_go:0');
+  assert.equal(s.isBaselineRemoved('no_go', 0), false);
+  assert.deepEqual(s.buildBody('no_go').no_go, [[1, 1, 1, 1]]);
+});

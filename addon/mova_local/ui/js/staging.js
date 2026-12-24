@@ -14,13 +14,44 @@ const itemOut = (it) => {
 
 export function createStaging(baseline) {
   const edits = [];
+  const removed = {}; // kind -> Set of baseline list indices marked for removal (full-list kinds)
   const add = (e) => { edits.push(e); };
   const remove = (id) => {
+    if (typeof id === 'string' && id.startsWith('rm:')) { // a removal pseudo-entry "rm:<kind>:<index>"
+      const [, kind, idx] = id.split(':');
+      removed[kind]?.delete(Number(idx));
+      return;
+    }
     const i = edits.findIndex((e) => e.id === id);
     if (i >= 0) edits.splice(i, 1);
   };
-  const undo = () => { edits.pop(); };
-  const items = () => edits.slice();
+  const undo = () => {
+    if (edits.length) { edits.pop(); return; }
+    for (const k of Object.keys(removed)) { // no staged edits left: undo one removal
+      if (removed[k] && removed[k].size) { removed[k].delete(removed[k].values().next().value); return; }
+    }
+  };
+
+  // Mark/unmark an existing (already-on-the-robot) full-list item for deletion, by its baseline index.
+  function removeBaseline(kind, index) { if (LIST_KEY[kind]) (removed[kind] ||= new Set()).add(index); }
+  function restoreBaseline(kind, index) { removed[kind]?.delete(index); }
+  function isBaselineRemoved(kind, index) { return !!(removed[kind] && removed[kind].has(index)); }
+
+  // The staging list for display/count: staged additions/edits plus one entry per pending removal.
+  const items = () => {
+    const out = edits.slice();
+    for (const kind of Object.keys(removed)) {
+      for (const idx of removed[kind]) out.push({ id: 'rm:' + kind + ':' + idx, kind, removal: true, label: 'Verwijder ' + kind });
+    }
+    return out;
+  };
+
+  function listBase(kind) {
+    const key = LIST_KEY[kind];
+    const base = (baseline.lists && baseline.lists[kind]) || baseline[kind] || baseline[key] || [];
+    const rm = removed[kind];
+    return rm ? base.filter((_, i) => !rm.has(i)) : base.slice();
+  }
 
   function buildBody(kind) {
     const map_id = baseline.map_id;
@@ -31,10 +62,9 @@ export function createStaging(baseline) {
     }
     const key = LIST_KEY[kind];
     if (key) {
-      // api/map nests lists under baseline.lists[<kind>]; the body key (e.g. lines/areas) may differ from the kind.
-      const base = ((baseline.lists && baseline.lists[kind]) || baseline[kind] || baseline[key] || []).slice();
+      // full list = baseline minus removed, plus staged additions; each item -> its int array
       const added = edits.filter((e) => e.kind === kind).map((e) => e.payload?.item ?? e.payload);
-      return { map_id, [key]: base.concat(added).map(itemOut) };
+      return { map_id, [key]: listBase(kind).concat(added).map(itemOut) };
     }
     // single-shot kinds (room_*, wall_move, x_*): body is the edit payload + map_id
     const e = [...edits].reverse().find((x) => x.kind === kind);
@@ -49,14 +79,17 @@ export function createStaging(baseline) {
   //  - other single-shot (room_rename/type/hidden, wall_move, x_*) -> one per edit, with map_id
   function buildEdits() {
     const out = [];
-    const mergedDone = new Set();
+    const listDone = new Set();
+    const emitList = (k) => { if (!listDone.has(k)) { listDone.add(k); out.push({ kind: k, body: buildBody(k) }); } };
+    // full-list kinds with pending removals must be sent even if nothing was added to them
+    for (const k of Object.keys(removed)) if (removed[k] && removed[k].size && LIST_KEY[k]) emitList(k);
     for (const e of edits) {
       const k = e.kind;
       if (LIST_KEY[k] || k === 'carpet') {
-        if (!mergedDone.has(k)) { mergedDone.add(k); out.push({ kind: k, body: buildBody(k) }); }
+        emitList(k);
       } else if (k === 'room_order') {
-        if (!mergedDone.has(k)) {
-          mergedDone.add(k);
+        if (!listDone.has(k)) {
+          listDone.add(k);
           const last = [...edits].reverse().find((x) => x.kind === 'room_order');
           out.push({ kind: k, body: { ...last.payload } });
         }
@@ -69,5 +102,5 @@ export function createStaging(baseline) {
     return out;
   }
 
-  return { add, remove, undo, items, buildBody, buildEdits };
+  return { add, remove, undo, items, buildBody, buildEdits, removeBaseline, restoreBaseline, isBaselineRemoved };
 }
