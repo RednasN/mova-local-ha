@@ -1,11 +1,11 @@
 // main.js — bootstrap. View-only first cut: load the map, render it, handle #12 and errors.
-import { createApi } from './api.js';
-import { makeTransform } from './coords.js';
-import { renderMap } from './render.js';
-import { createStaging } from './staging.js';
-import { runQueue } from './queue.js';
-import { installTools } from './tools.js';
-import * as panels from './panels.js';
+import { createApi } from './api.js?v=2';
+import { makeTransform } from './coords.js?v=2';
+import { renderMap } from './render.js?v=2';
+import { createStaging } from './staging.js?v=2';
+import { runQueue } from './queue.js?v=2';
+import { installTools } from './tools.js?v=2';
+import * as panels from './panels.js?v=2';
 
 const api = createApi(window.fetch.bind(window));
 

@@ -1,6 +1,6 @@
 // tools.js — pointer drag on the overlay SVG draws a zone (box kinds) or line (line kinds) and stages it.
 // Screen -> mm goes through the SVG CTM, because the overlay viewBox is the content bbox (not 0,0,W,H).
-import { renderPending } from './render.js';
+import { renderPending } from './render.js?v=2';
 
 export const BOX_KINDS = ['no_go', 'no_mop', 'ramps', 'low_lying'];
 export const LINE_KINDS = ['walls', 'passable', 'impassable', 'curtains'];
