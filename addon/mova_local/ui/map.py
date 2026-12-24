@@ -111,6 +111,13 @@ class MapPage:
         self.routes = {("GET", "/map"): (_file("map.html"), "ingress"),
                        ("GET", "/map.css"): (_file("map.css"), "ingress"),
                        ("GET", "/map.js"): (_file("map.js"), "ingress"),
+                       ("GET", "/js/coords.js"): (_file("js/coords.js"), "ingress"),
+                       ("GET", "/js/snap.js"): (_file("js/snap.js"), "ingress"),
+                       ("GET", "/js/staging.js"): (_file("js/staging.js"), "ingress"),
+                       ("GET", "/js/queue.js"): (_file("js/queue.js"), "ingress"),
+                       ("GET", "/js/api.js"): (_file("js/api.js"), "ingress"),
+                       ("GET", "/js/render.js"): (_file("js/render.js"), "ingress"),
+                       ("GET", "/js/main.js"): (_file("js/main.js"), "ingress"),
                        ("GET", "/api/map"): (self._map, "ha"),
                        ("GET", "/api/map/image"): (self._image, "ha")}
 
