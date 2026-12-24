@@ -122,7 +122,68 @@ async function boot() {
       panels.renderStatus(statusEl, { phase: 'error', index: 0, total: 1, error: e });
     } finally {
       busy = false; refresh();
+      typeStaged = false;
+      drawRoomPanel(); drawActiveMap();
+      if (selectedRoom != null) {
+        const p = overlay.querySelector('[data-room="' + selectedRoom + '"]');
+        if (p) p.classList.add('is-selected');
+      }
     }
+  }
+
+  // --- room panel + active-map selector ---
+  let selectedRoom = null;
+  let typeStaged = false;
+  let editSeq = 0;
+  const currentRoom = () => (map.rooms || []).find((r) => r.id === selectedRoom) || null;
+  function stageRoom(kind, payload, label) {
+    staging.add({ id: 'r' + (++editSeq), kind, payload, label });
+    refresh(); drawRoomPanel();
+  }
+  function moveRoom(delta) {
+    const ids = (map.rooms || []).map((r) => r.id);
+    const i = ids.indexOf(selectedRoom), j = i + delta;
+    if (i < 0 || j < 0 || j >= ids.length) return;
+    [ids[i], ids[j]] = [ids[j], ids[i]];
+    stageRoom('room_order', { order: ids }, 'Kamervolgorde wijzigen');
+  }
+  function drawRoomPanel() {
+    const room = currentRoom();
+    panels.renderRoomPanel(document.getElementById('room-detail'), room, map.room_types || {}, {
+      typeStaged,
+      onRename: (name) => { if (name) stageRoom('room_rename', { room: selectedRoom, name }, 'Kamer hernoemen: ' + name); },
+      onType: (typeNum) => {
+        typeStaged = true;
+        const label = (map.room_types || {})[typeNum] || typeNum;
+        stageRoom('room_type', { room: selectedRoom, type: Number(typeNum) }, 'Kamertype: ' + label);
+      },
+      onToggleHidden: (hidden) => stageRoom('room_hidden', { room: selectedRoom, hidden },
+        (hidden ? 'Kamer verbergen' : 'Kamer tonen') + (room ? ': ' + room.name : '')),
+      onOrderUp: () => moveRoom(-1),
+      onOrderDown: () => moveRoom(1),
+    });
+  }
+  overlay.addEventListener('click', (ev) => {
+    if (tool !== 'select') return;
+    const el = ev.target && ev.target.closest ? ev.target.closest('[data-room]') : null;
+    if (!el) return;
+    selectedRoom = Number(el.getAttribute('data-room'));
+    overlay.querySelectorAll('.ov-room.is-selected').forEach((n) => n.classList.remove('is-selected'));
+    el.classList.add('is-selected');
+    typeStaged = false;
+    drawRoomPanel();
+  });
+  function drawActiveMap() {
+    panels.renderActiveMap(document.getElementById('active-map'), map.maps || [], {
+      onSelect: async (id) => {
+        try {
+          await api.send({ kind: 'select', body: { map_id: id } });
+          location.reload();
+        } catch (e) {
+          panels.renderStatus(statusEl, { phase: 'error', index: 0, total: 1, error: e });
+        }
+      },
+    });
   }
 
   installTools(overlay, {
@@ -130,6 +191,8 @@ async function boot() {
   });
   drawRail();
   refresh();
+  drawRoomPanel();
+  drawActiveMap();
 }
 
 // a signature of the edit-relevant parts of a map; changes when an applied edit lands in /9.

@@ -89,3 +89,72 @@ export function renderStatus(el, state) {
     el.appendChild(p);
   }
 }
+
+export function renderRoomPanel(el, room, roomTypes, { onRename, onType, onToggleHidden, onOrderUp, onOrderDown, typeStaged = false }) {
+  el.replaceChildren();
+  if (!room) {
+    el.appendChild(h('p', 'note', 'Kies een kamer op de kaart (gereedschap: Selecteren).'));
+    return;
+  }
+  el.appendChild(h('div', 'sub-h', 'Naam'));
+  const nameRow = h('div', 'ctrl');
+  const input = h('input');
+  input.type = 'text';
+  input.value = room.name || '';
+  const ren = h('button', 'go', 'Hernoemen');
+  ren.type = 'button';
+  ren.addEventListener('click', () => onRename(input.value.trim()));
+  nameRow.append(input, ren);
+  el.appendChild(nameRow);
+
+  el.appendChild(h('div', 'sub-h', 'Type'));
+  const typeRow = h('div', 'ctrl');
+  const sel = h('select');
+  for (const [num, label] of Object.entries(roomTypes || {})) {
+    const o = h('option', '', label);
+    o.value = String(num);
+    sel.appendChild(o);
+  }
+  if (room.type != null) sel.value = String(room.type);
+  const setType = h('button', 'go', 'Type instellen');
+  setType.type = 'button';
+  setType.addEventListener('click', () => onType(sel.value));
+  typeRow.append(sel, setType);
+  el.appendChild(typeRow);
+  if (typeStaged) el.appendChild(h('p', 'note', 'Let op: de robot zet het type terug na de volgende schoonmaakbeurt.'));
+
+  el.appendChild(h('div', 'sub-h', 'Zichtbaarheid en volgorde'));
+  const row = h('div', 'chips');
+  const hid = h('button', 'go', room.hidden ? 'Tonen' : 'Verbergen');
+  hid.type = 'button';
+  hid.addEventListener('click', () => onToggleHidden(!room.hidden));
+  const up = h('button', 'go', 'Omhoog');
+  up.type = 'button';
+  up.addEventListener('click', () => onOrderUp());
+  const down = h('button', 'go', 'Omlaag');
+  down.type = 'button';
+  down.addEventListener('click', () => onOrderDown());
+  row.append(hid, up, down);
+  el.appendChild(row);
+}
+
+export function renderActiveMap(el, maps, { onSelect }) {
+  el.replaceChildren();
+  if (!maps || !maps.length) {
+    el.appendChild(h('p', 'note', 'Geen kaarten bekend.'));
+    return;
+  }
+  for (const m of maps) {
+    const row = h('div', 'ctrl');
+    row.appendChild(h('span', 'k', m.name || ('Map ' + m.map_id)));
+    if (m.selected) {
+      row.appendChild(h('span', 'pill active', 'active'));
+    } else {
+      const b = h('button', 'go', 'Kies');
+      b.type = 'button';
+      b.addEventListener('click', () => onSelect(m.map_id));
+      row.appendChild(b);
+    }
+    el.appendChild(row);
+  }
+}
