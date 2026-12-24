@@ -1,11 +1,46 @@
 // panels.js — DOM panels: tool rail, staging list, status. Text via textContent only.
 const GROUPS = [
   ['Markeren', [
-    ['select', 'Selecteren', '▸'], ['no_go', 'No-go', '⊘'], ['no_mop', 'No-mop', '≈'],
-    ['walls', 'Virtuele muur', '━'], ['passable', 'Drempel door', '┄'], ['impassable', 'Drempel dicht', '┃'],
-    ['ramps', 'Oprit', '◢'], ['curtains', 'Gordijn', '≈'], ['low_lying', 'Laag gebied', '▽'],
+    ['select', 'Selecteren'], ['no_go', 'No-go'], ['no_mop', 'No-mop'],
+    ['walls', 'Virtuele muur'], ['passable', 'Drempel door'], ['impassable', 'Drempel dicht'],
+    ['ramps', 'Oprit'], ['curtains', 'Gordijn'], ['low_lying', 'Laag gebied'],
   ]],
+  ['Verwijderen', [['erase', 'Gum']]],
 ];
+
+// 16x16 inline icons: [tag, attrs] elements, stroke/fill follow currentColor.
+const ICONS = {
+  select: [['path', { d: 'M3 2l9 5-4 1.2L6.5 13z', fill: 'currentColor' }]],
+  no_go: [['rect', { x: 2.5, y: 2.5, width: 11, height: 11, rx: 1 }], ['path', { d: 'M2.5 13.5l11-11' }]],
+  no_mop: [['path', { d: 'M8 2s4 4.5 4 7.5a4 4 0 0 1-8 0C4 6.5 8 2 8 2z' }], ['path', { d: 'M2 14L14 2' }]],
+  walls: [['path', { d: 'M3 13L13 3', 'stroke-width': 2.2 }]],
+  passable: [['path', { d: 'M2 8h2.5M6.8 8h2.5M11.5 8H14', 'stroke-width': 2 }], ['path', { d: 'M2 4v8M14 4v8' }]],
+  impassable: [['path', { d: 'M2 8h12', 'stroke-width': 3.5 }], ['path', { d: 'M2 4v8M14 4v8' }]],
+  ramps: [['path', { d: 'M2 13h12V4z' }]],
+  curtains: [['path', { d: 'M1.5 8q1.6-3 3.2 0t3.2 0 3.2 0 3.2 0' }]],
+  low_lying: [['rect', { x: 2.5, y: 2.5, width: 11, height: 11, rx: 1 }], ['path', { d: 'M5.5 6.5L8 9.5l2.5-3' }]],
+  erase: [['path', { d: 'M9.5 2.5l4 4-6 6h-3.2L2.5 10.7a1 1 0 0 1 0-1.4z' }], ['path', { d: 'M5 6l5 5M7 13.5h7' }]],
+};
+
+function icon(kind) {
+  const NS = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(NS, 'svg');
+  svg.setAttribute('viewBox', '0 0 16 16');
+  svg.setAttribute('width', '16');
+  svg.setAttribute('height', '16');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '1.5');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  svg.setAttribute('aria-hidden', 'true');
+  for (const [tag, attrs] of ICONS[kind] || []) {
+    const n = document.createElementNS(NS, tag);
+    for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, String(v));
+    svg.appendChild(n);
+  }
+  return svg;
+}
 
 function h(tag, cls, text) {
   const n = document.createElement(tag);
@@ -18,12 +53,14 @@ export function renderToolRail(el, { onPick, active }) {
   el.replaceChildren();
   for (const [grp, tools] of GROUPS) {
     el.appendChild(h('div', 'grp', grp));
-    for (const [kind, label, gl] of tools) {
+    for (const [kind, label] of tools) {
       const b = h('button', 'tool');
       b.type = 'button';
       b.dataset.tool = kind;
       b.setAttribute('aria-pressed', kind === active ? 'true' : 'false');
-      b.appendChild(h('span', 'gl', gl));
+      const gl = h('span', 'gl');
+      gl.appendChild(icon(kind));
+      b.appendChild(gl);
       b.appendChild(h('span', '', label));
       b.addEventListener('click', () => onPick(kind));
       el.appendChild(b);

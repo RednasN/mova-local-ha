@@ -65,7 +65,8 @@ body { background: var(--bg); color: var(--ink); font-family: var(--font-body); 
 @media (max-width: 900px) { .tool { width: auto; } }
 .tool:hover { background: var(--panel-2); }
 .tool[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
-.tool .gl { width: 16px; flex: none; text-align: center; }
+.tool .gl { width: 16px; height: 16px; flex: none; display: inline-flex; }
+#overlay .is-removed { opacity: 0.3; stroke-dasharray: 2 3; }
 .tool.destructive { color: var(--crit); }
 .tool.destructive[aria-pressed="true"] { background: var(--crit); border-color: var(--crit); color: #fff; }
 

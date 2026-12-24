@@ -73,7 +73,7 @@ function contentBBoxPx(map, t) {
   return any ? { minX, minY, maxX, maxY } : null;
 }
 
-export function renderMap(svg, map, t) {
+export function renderMap(svg, map, t, opts) {
   svg.replaceChildren();
   if (!map || !map.map) return;
   const W = map.width * map.scale, H = map.height * map.scale;
@@ -139,7 +139,8 @@ export function renderMap(svg, map, t) {
     items.forEach((it, i) => {
       const b = itemBox(it);
       if (!b) return;
-      (shape === 'line' ? drawLine : drawPoly)(g, t, b, cls, { kind, index: i });
+      const shapeEl = (shape === 'line' ? drawLine : drawPoly)(g, t, b, cls, { kind, index: i });
+      if (opts && opts.isRemoved && opts.isRemoved(kind, i)) shapeEl.classList.add('is-removed');
     });
   }
 

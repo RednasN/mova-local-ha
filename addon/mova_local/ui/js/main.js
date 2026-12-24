@@ -64,6 +64,7 @@ async function boot() {
   const statusEl = document.getElementById('status');
 
   let staging = createStaging(map);
+  const rmOpts = { isRemoved: (k, i) => staging.isBaselineRemoved(k, i) };
   let tool = 'select';
   let busy = false;
   // installTools reads the transform through this proxy so it follows refreshes after apply.
@@ -111,8 +112,8 @@ async function boot() {
         const m = await waitForMapChange(sig0, edits.length);
         if (m && m.map !== false) {
           map = m; t = makeTransform(m);
-          renderMap(overlay, m, t);
           staging = createStaging(m);
+          renderMap(overlay, m, t, rmOpts);
         } else {
           staging = createStaging(map);
         }
@@ -170,6 +171,18 @@ async function boot() {
     });
   }
   overlay.addEventListener('click', (ev) => {
+    if (tool === 'erase') {
+      // Committed list markers carry data-kind + data-index (carpets/furniture use other attrs: out of scope).
+      const m = ev.target && ev.target.closest ? ev.target.closest('[data-kind][data-index]') : null;
+      if (!m) return;
+      const kind = m.getAttribute('data-kind');
+      const index = Number(m.getAttribute('data-index'));
+      if (staging.isBaselineRemoved(kind, index)) staging.restoreBaseline(kind, index);
+      else staging.removeBaseline(kind, index);
+      renderMap(overlay, map, t, rmOpts);
+      refresh();
+      return;
+    }
     if (tool !== 'select') return;
     const el = ev.target && ev.target.closest ? ev.target.closest('[data-room]') : null;
     if (!el) return;
