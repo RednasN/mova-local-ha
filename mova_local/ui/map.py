@@ -35,13 +35,22 @@ GET /api/map (peer "ha"), the selected saved map of upload /9, the map MapEdit e
                                          # (walls_info); None hides the walls-and-doors section
     With "map" false only "reason", "destructive_enabled" and "maps" are filled.
 GET /api/map/image (peer "ha"): the PNG of the same mapimg.build, so the numbers above match its pixels.
+GET /api/map/path (peer "ha"): the robot's path and obstacles of the current or last clean (forward.path_view), or
+    of a past clean from its history map (gallery.Gallery.history, forward.history_track); shape in ENTITIES §6.7.
+    Query: `since` (int) and `id` (the path id the caller holds) for the new points only; `track` (the record's
+    start time, epoch s) for a past clean, 404 with the reason when its map is encrypted, not stored or has no path.
+    It answers from what the add-on holds (memory, map_path.txt, the stored uploads) and never calls the robot.
 
 Wiring (slice W, __main__.py), one line in the provider list (edit = the mapedit.MapEdit instance):
-    providers = [..., ui.map.MapPage(forward.saved_map_file, lambda: forward.live, lambda: edit.destructive_enabled)]
+    providers = [..., ui.map.MapPage(forward.saved_map_file, lambda: forward.live, lambda: edit.destructive_enabled,
+                                    forward, gallery)]
 """
+import re
+import urllib.parse
 from pathlib import Path
 
 from .. import entities, mapdata, mapimg
+from ..forward import history_track
 
 _DIR = Path(__file__).parent
 _CSP = "default-src 'self'; object-src 'none'; base-uri 'none'"  # the page has no inline script or style
@@ -104,15 +113,18 @@ class MapPage:
     commands = {}
     send_commands = {}
 
-    def __init__(self, saved_file, live_frame, destructive_enabled=lambda: False):
-        """saved_file(): path of upload /9 or None. live_frame(): newest live frames.Frame or None."""
+    def __init__(self, saved_file, live_frame, destructive_enabled=lambda: False, forward=None, gallery=None):
+        """saved_file(): path of upload /9 or None. live_frame(): newest live frames.Frame or None. forward: the
+        forward.Forward whose path GET /api/map/path serves; gallery: the gallery.Gallery whose history maps it reads."""
         self._saved_file, self._live_frame, self._destructive = saved_file, live_frame, destructive_enabled
+        self._forward, self._gallery = forward, gallery
         self._cache = None  # (/9 stat key, (saved list, selected entry, SavedMap or None, model or None))
         self.routes = {("GET", "/map"): (_file("map.html"), "ingress"),
                        ("GET", "/map.css"): (_file("map.css"), "ingress"),
                        ("GET", "/map.js"): (_file("map.js"), "ingress"),
                        ("GET", "/api/map"): (self._map, "ha"),
-                       ("GET", "/api/map/image"): (self._image, "ha")}
+                       ("GET", "/api/map/image"): (self._image, "ha"),
+                       ("GET", "/api/map/path"): (self._path, "ha")}
         # serve every ES module under /js/ (not the *.test.js files) so a new module never 404s
         for _p in sorted((_DIR / "js").glob("*.js")):
             if not _p.name.endswith(".test.js"):
@@ -181,3 +193,30 @@ class MapPage:
         if built is None:
             return 404, {"ok": False, "error": "no selected saved map"}, {}
         return 200, built.png, {"Content-Type": "image/png", "Cache-Control": "no-store"}
+
+    async def _path(self, ctx, req, body):
+        q = {k: v[0] for k, v in urllib.parse.parse_qs(req.query or "").items()}
+        f = self._forward
+        if f is None:
+            return 404, {"ok": False, "error": "no path"}, {}
+        history = self._gallery.history() if self._gallery is not None else []
+        track = q.get("track", "")
+        if track:
+            return self._track(int(track) if re.fullmatch(r"[0-9]{1,12}", track) else None, history)
+        since = q.get("since", "")
+        view = f.path_view(int(since) if re.fullmatch(r"[0-9]{1,9}", since) else 0, q.get("id"))
+        return 200, {**view, "tracks": [start for start, _item, stored in history if stored]}, {}
+
+    def _track(self, start, history):
+        """A past clean from its history map: the path_view shape plus the record's basics, else 404 with the reason."""
+        item = next((item for s, item, _stored in history if s == start), None)
+        frame, reason = self._gallery._history_frame(item) if item else (None, "no such clean")
+        found = history_track(frame) if frame is not None else None
+        if found is None:
+            return 404, {"available": False, "reason": reason or "no path in its history map"}, {}
+        points, k, obstacles = found
+        args = item[3]
+        area, minutes = (args.get(p) if type(args.get(p)) is int else None for p in (3, 2))
+        return 200, {"id": f"t{start}", "from": 0, "n": len(points), "k": k, "points": points, "obstacles": obstacles,
+                     "start": start, "map_id": frame.map_id, "area": area, "minutes": minutes,
+                     "completed": args.get(13) == 1 or args.get(13) is True}, {}

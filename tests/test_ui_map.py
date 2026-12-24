@@ -485,7 +485,64 @@ def test_provider_shape():
     assert p.configs(None) == () and p.states(None) == {}
     assert {k: cls for k, (_, cls) in p.routes.items()} == {
         ("GET", "/map"): "ingress", ("GET", "/map.css"): "ingress", ("GET", "/map.js"): "ingress",
-        ("GET", "/api/map"): "ha", ("GET", "/api/map/image"): "ha"}
+        ("GET", "/api/map"): "ha", ("GET", "/api/map/image"): "ha", ("GET", "/api/map/path"): "ha"}
+
+
+def get_path(p, query=""):
+    return asyncio.run(p.routes[("GET", "/api/map/path")][0](ctx(), SimpleNamespace(query=query), None))
+
+
+def test_api_map_path_query(tmp_path):
+    from test_forward import forward_at, frame
+    assert get_path(page.MapPage(lambda: None, lambda: None))[0] == 404  # no forward wired
+    f = forward_at(tmp_path)
+    p = page.MapPage(lambda: None, lambda: None, forward=f)
+    f._collect(frame({"tr": "S0,0L1,0L1,0"}))
+    status, body, _ = get_path(p)
+    assert status == 200 and body["n"] == 3 and len(body["points"]) == 3 and body["tracks"] == []
+    status, body, _ = get_path(p, f"since=2&id={f.path_id}")
+    assert body["from"] == 2 and body["points"] == [[2, 0, "s"]]
+    class NoRobot:  # the route answers from what the add-on holds: any use of the context (robot calls) fails
+        def __getattr__(self, name):
+            raise AssertionError(f"route used ctx.{name}")
+    assert asyncio.run(p.routes[("GET", "/api/map/path")][0](NoRobot(), SimpleNamespace(query=""), None))[0] == 200
+    for bad in ("since=-1", "since=x&id=1", "since=1e9", "since=1&id=" + "a" * 5000):  # a bad cursor: everything
+        assert get_path(p, bad)[1]["from"] == 0
+    assert get_path(p)[1]["tracks"] == [] and get_path(p, "track=17")[0] == 404  # no history wired
+
+
+def test_past_cleans_come_from_the_robots_history_maps(tmp_path):
+    """A cleaning record (4.1) names its history map (piid 9): an I-frame whose tail holds that clean's tr."""
+    from test_forward import forward_at
+    from test_gallery import frame as gframe
+    from mova_local import gallery
+    store = Store(tmp_path)
+    g = gallery.Gallery(store, lambda: None, False)
+    p = page.MapPage(lambda: None, lambda: None, forward=forward_at(tmp_path / "f"), gallery=g)
+
+    def record(t, name, minutes=30):
+        store.append_event(4, 1, [{"piid": 8, "value": t}, {"piid": 2, "value": minutes}, {"piid": 3, "value": 25},
+                                  {"piid": 13, "value": 1}, {"piid": 9, "value": name}], t=t + 60)
+
+    def upload(name, tail):
+        f = tmp_path / "uploads" / name
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(frames.encode(gframe(map_id=22, tail=tail)))
+    record(1700000000, "ali_dreame/hist/a")
+    upload("ali_dreame/hist/a", {"tr": "S0,0L100,0L0,100M0,200L50,0", "laser_obstacle": [[10.5, 20.5], [1, 2, 3]]})
+    record(1700001000, "ali_dreame/hist/empty", minutes=0)
+    upload("ali_dreame/hist/empty", {"tr": ""})
+    record(1700002000, "ali_dreame/hist/locked,0123abcd")
+    record(1700003000, "ali_dreame/hist/gone")
+    assert get_path(p)[1]["tracks"] == [1700001000, 1700000000]  # newest first; encrypted and missing left out
+    status, body, _ = get_path(p, "track=1700000000")
+    assert status == 200 and body["id"] == "t1700000000" and body["map_id"] == 22 and body["k"] == 1
+    assert body["points"] == [[0, 0, "S"], [100, 0], [100, 100], [0, 200, "M"], [50, 200]] and body["n"] == 5
+    assert body["obstacles"] == [[10, 20, None], [1, 2, 3]]
+    assert (body["start"], body["area"], body["minutes"], body["completed"]) == (1700000000, 25, 30, True)
+    for start, reason in ((1700001000, "no path in its history map"), (1700002000, "encrypted"),
+                          (1700003000, "not stored"), (1, "no such clean")):
+        assert get_path(p, f"track={start}") == (404, {"available": False, "reason": reason}, {})
 
 
 def test_api_map_without_a_saved_map(tmp_path):
