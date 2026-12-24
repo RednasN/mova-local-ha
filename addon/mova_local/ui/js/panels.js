@@ -90,7 +90,7 @@ export function renderStatus(el, state) {
   }
 }
 
-export function renderRoomPanel(el, room, roomTypes, { onRename, onType, onToggleHidden, onOrderUp, onOrderDown, typeStaged = false }) {
+export function renderRoomPanel(el, room, roomTypes, { onRename, onType, onToggleHidden, onOrderUp, onOrderDown, onSaveSettings, onSaveFloor, typeStaged = false, current = null, customised = null }) {
   el.replaceChildren();
   if (!room) {
     el.appendChild(h('p', 'note', 'Kies een kamer op de kaart (gereedschap: Selecteren).'));
@@ -136,6 +136,77 @@ export function renderRoomPanel(el, room, roomTypes, { onRename, onType, onToggl
   down.addEventListener('click', () => onOrderDown());
   row.append(hid, up, down);
   el.appendChild(row);
+  // Cleaning settings + floor. Option lists copied from the old editor (ui/map.js) / rooms.py.
+  const cur = current || {};
+  const NONE = '— (ongewijzigd)';
+  const nums = (n, name) => Array.from({ length: n }, (_, i) => [i, name + ' ' + i]);
+  const mkSel = (label, opts, value, blank = true) => {
+    const s = h('select');
+    s.setAttribute('aria-label', label);
+    s.title = label;
+    for (const [v, t] of (blank ? [['', label + ': ' + NONE], ...opts] : opts)) {
+      const o = h('option', '', t);
+      o.value = String(v);
+      s.appendChild(o);
+    }
+    s.value = value === null || value === undefined ? (blank ? '' : String(opts[0][0])) : String(value);
+    if (s.value !== String(value) && value !== null && value !== undefined) s.value = blank ? '' : String(opts[0][0]);
+    return s;
+  };
+  el.appendChild(h('div', 'sub-h', 'Poetsen'));
+  if (customised !== true) {
+    el.appendChild(h('p', 'note', 'Let op: vereist dat "Aangepast schoonmaken" (4.26) aan staat, anders weigert de robot (409).'));
+  }
+  const fields = [
+    ['suction', 'Zuigkracht', [[0, 'Quiet'], [1, 'Standard'], [2, 'Turbo'], [3, 'Max']], cur.suction],
+    ['water', 'Water', [[1, 'Low'], [2, 'Medium'], [3, 'High']], cur.water_level],
+    ['times', 'Keer', [[1, '1 pass'], [2, '2 passes'], [3, '3 passes']], cur.times],
+    ['mode', 'Modus', [[0, 'Vacuum'], [1, 'Mop'], [2, 'Vacuum and mop']], cur.mode],
+    ['route', 'Route', nums(16, 'route'), cur.route],
+    ['mop_water', 'Dweilwater', nums(16, 'mop water'), cur.mop_water],
+    ['mop_effect', 'Dweileffect', nums(4, 'mop effect'), cur.mop_effect],
+    ['mop_temp', 'Dweiltemperatuur', [[0, 'Normal'], [1, 'Warm']], cur.mop_temp],
+  ];
+  const sels = {};
+  for (const [key, label, opts, val] of fields) {
+    sels[key] = mkSel(label, opts, val);
+    const r = h('div', 'ctrl');
+    r.append(sels[key]);
+    el.appendChild(r);
+  }
+  const saveRow = h('div', 'ctrl');
+  const saveSet = h('button', 'go', 'Save poets-instellingen');
+  saveSet.type = 'button';
+  saveSet.addEventListener('click', () => {
+    const obj = { room: room.id };
+    let n = 0;
+    for (const [key, , , val] of fields) {
+      const v = sels[key].value;
+      if (v === '' || (val !== null && val !== undefined && String(val) === v)) continue;
+      obj[key] = Number(v); n += 1;
+    }
+    if (n && onSaveSettings) onSaveSettings(obj);
+  });
+  saveRow.appendChild(saveSet);
+  el.appendChild(saveRow);
+
+  el.appendChild(h('div', 'sub-h', 'Vloer'));
+  const matSel = mkSel('Materiaal', [[0, 'None'], [1, 'Wood'], [2, 'Tile']], cur.material);
+  const dirSel = mkSel('Houtrichting', [[0, 'Horizontal'], [90, 'Vertical']], cur.direction, false);
+  const floorRow = h('div', 'ctrl');
+  floorRow.append(matSel, dirSel);
+  el.appendChild(floorRow);
+  const saveFloorRow = h('div', 'ctrl');
+  const saveFloor = h('button', 'go', 'Save vloer');
+  saveFloor.type = 'button';
+  saveFloor.addEventListener('click', () => {
+    if (matSel.value === '') return;
+    const obj = { room: room.id, material: Number(matSel.value) };
+    if (obj.material === 1) obj.direction = Number(dirSel.value);
+    if (onSaveFloor) onSaveFloor(obj);
+  });
+  saveFloorRow.appendChild(saveFloor);
+  el.appendChild(saveFloorRow);
 }
 
 export function renderActiveMap(el, maps, { onSelect }) {

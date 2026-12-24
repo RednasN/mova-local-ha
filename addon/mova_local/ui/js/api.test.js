@@ -70,3 +70,8 @@ test('ROUTE covers every Phase-1 kind', () => {
   };
   assert.deepEqual({ ...ROUTE }, expected);
 });
+
+test('getRooms GETs api/rooms', async () => {
+  const api = createApi(fakeFetch({ 'GET api/rooms': { status: 200, body: { map: true, rooms: [{ id: 1, suction: 2 }] } } }));
+  assert.equal((await api.getRooms()).rooms[0].suction, 2);
+});

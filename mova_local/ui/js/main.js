@@ -51,6 +51,8 @@ async function boot() {
     return;
   }
 
+  let roomsData = null;
+  try { roomsData = await api.getRooms(); } catch { /* settings fall back to unchanged */ }
   clearMessage();
   let t = makeTransform(map);
   renderMap(overlay, map, t); // render draws the map image into the SVG and crops to content
@@ -150,6 +152,11 @@ async function boot() {
     const room = currentRoom();
     panels.renderRoomPanel(document.getElementById('room-detail'), room, map.room_types || {}, {
       typeStaged,
+      current: room && roomsData && Array.isArray(roomsData.rooms)
+        ? (roomsData.rooms.find((r) => r.id === room.id) || null) : null,
+      customised: roomsData ? roomsData.customized_cleaning : null,
+      onSaveSettings: (obj) => stageRoom('room_settings', obj, 'Poets: Kamer ' + obj.room),
+      onSaveFloor: (obj) => stageRoom('room_floor', obj, 'Vloer: Kamer ' + obj.room),
       onRename: (name) => { if (name) stageRoom('room_rename', { room: selectedRoom, name }, 'Kamer hernoemen: ' + name); },
       onType: (typeNum) => {
         typeStaged = true;
