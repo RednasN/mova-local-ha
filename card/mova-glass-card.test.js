@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { planLoadDecision, choosePlan, resolveMapConfig, viewedMapId, isViewingActive, followSel, floorChips, resolveActive, mapsRetryDecision, segmentPath, mergePath, decimate } from './mova-glass-card.js';
+import { CG_LABEL, CGM_LABEL, cleangeniusView, planLoadDecision, choosePlan, resolveMapConfig, viewedMapId, isViewingActive, followSel, floorChips, resolveActive, mapsRetryDecision, segmentPath, mergePath, decimate } from './mova-glass-card.js';
 
 // ---------- planLoadDecision: when to (re)fetch a plan ----------
 
@@ -272,4 +272,45 @@ test('decimate: junk input -> empty / unchanged', () => {
   assert.deepEqual(decimate(null, 3), []);
   const p = [[0, 0], [1, 1]];
   assert.equal(decimate(p, 1), p); // max < 2 is a no-op
+});
+
+// ---------- CleanGenius view-model ----------
+const ES = (state, options) => ({ state, attributes: options ? { options } : {} });
+const CGO = ['off', 'routine_cleaning', 'deep_cleaning'], CGMO = ['vacuum_and_mop', 'mop_after_vacuum'];
+
+test('cleangenius labels', () => {
+  assert.deepEqual(CGO.map((o) => CG_LABEL[o]), ['Off', 'Routine', 'Deep']);
+  assert.deepEqual(CGMO.map((o) => CGM_LABEL[o]), ['Vac & Mop', 'Mop after Vac']);
+});
+
+test('cleangenius off -> sub-mode hidden', () => {
+  const v = cleangeniusView(ES('off', CGO), ES('vacuum_and_mop', CGMO));
+  assert.equal(v.show, true); assert.equal(v.cur, 'off'); assert.equal(v.showMode, false); assert.deepEqual(v.modeOpts, []);
+});
+
+test('cleangenius routine/deep -> sub-mode shown with current option', () => {
+  for (const st of ['routine_cleaning', 'deep_cleaning']) {
+    const v = cleangeniusView(ES(st, CGO), ES('mop_after_vacuum', CGMO));
+    assert.equal(v.showMode, true); assert.equal(v.cur, st); assert.equal(v.modeCur, 'mop_after_vacuum'); assert.deepEqual(v.modeOpts, CGMO);
+  }
+});
+
+test('cleangenius entity absent/unavailable -> whole control hidden, no throw', () => {
+  for (const cg of [null, undefined, ES('unavailable'), ES('unknown')]) {
+    const v = cleangeniusView(cg, ES('vacuum_and_mop', CGMO));
+    assert.equal(v.show, false); assert.equal(v.showMode, false); assert.deepEqual(v.opts, []);
+  }
+});
+
+test('cleangenius_mode absent -> only sub-mode hidden', () => {
+  for (const m of [null, undefined, ES('unavailable')]) {
+    const v = cleangeniusView(ES('deep_cleaning', CGO), m);
+    assert.equal(v.show, true); assert.equal(v.showMode, false);
+  }
+});
+
+test('unknown options are filtered; missing options attribute falls back to all labels', () => {
+  const v = cleangeniusView(ES('off', ['off', 'bogus']), null);
+  assert.deepEqual(v.opts, ['off']);
+  assert.deepEqual(cleangeniusView(ES('off'), null).opts, CGO);
 });

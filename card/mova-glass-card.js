@@ -1,5 +1,5 @@
 // mova-glass-card: Home Assistant card for the MOVA V50 Ultra (mova-local add-on). One file, no dependency.
-const VERSION = "0.1.35";
+const VERSION = "0.1.36";
 
 const STYLE = `
 :host{display:block;height:100%}
@@ -211,6 +211,11 @@ svg.g{width:20px;height:20px;flex:none;fill:currentColor}
 .seg button{position:relative;z-index:2;font-size:14.5px;font-weight:600;color:var(--label2);padding:0 15px;white-space:nowrap;min-height:44px}
 .seg button.on{color:var(--label);font-weight:700}
 .seg button:disabled{opacity:.5}
+.cg{position:absolute;left:0;right:0;bottom:calc(100% + 10px);display:flex;align-items:center;justify-content:center;gap:12px;padding:4px 12px;border-radius:34px;flex-wrap:wrap}
+.cg[hidden],.cg .seg[hidden]{display:none}
+.cg .cgl{font-size:13px;font-weight:600;color:var(--label2)}
+.cg .seg{height:44px}.cg .seg button{min-height:36px;padding:0 12px;font-size:13.5px}
+.phone .cg{position:relative;bottom:auto;left:auto;right:auto}
 .slider{position:relative;flex:1;min-width:0;padding:0 4px;touch-action:none}
 .slider.disabled{opacity:.45}
 .shead{display:flex;justify-content:space-between;align-items:baseline;font-size:14px;font-weight:600;color:var(--label2);margin:0 2px 9px}
@@ -601,6 +606,17 @@ const TANKS = {
 const CARE = [["main_brush", "Main brush", "Main brush"], ["side_brush", "Side brush", "Side brush"], ["filter", "Filter", "Filter"],
   ["sensor_dirty", "Sensors", "Wipe the sensors"], ["wheel_dirty", "Wheel", "Clean the wheel"]];
 const BAD = new Set(["unavailable", "unknown", "", undefined, null]);
+// CleanGenius: two linked selects. Pure view-model so it can be unit-tested; hidden entirely when the entity is missing/unavailable.
+const CG_LABEL = { off: "Off", routine_cleaning: "Routine", deep_cleaning: "Deep" };
+const CGM_LABEL = { vacuum_and_mop: "Vac & Mop", mop_after_vacuum: "Mop after Vac" };
+function cleangeniusView(cg, cgm) {
+  const none = { show: false, opts: [], cur: null, showMode: false, modeOpts: [], modeCur: null };
+  const okS = (s) => !!s && !BAD.has(s.state);
+  if (!okS(cg)) return none;
+  const pick = (s, L) => ((s.attributes && Array.isArray(s.attributes.options) && s.attributes.options) || Object.keys(L)).filter((o) => L[o]);
+  const cur = CG_LABEL[cg.state] ? cg.state : null, showMode = okS(cgm) && cur !== "off";
+  return { show: true, opts: pick(cg, CG_LABEL), cur, showMode, modeOpts: showMode ? pick(cgm, CGM_LABEL) : [], modeCur: showMode && CGM_LABEL[cgm.state] ? cgm.state : null };
+}
 
 const nice = (n) => (n ? n.charAt(0) + n.slice(1).toLowerCase() : "");
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
@@ -1276,6 +1292,11 @@ const HTML = `
       </div>
       <div class="ticks t">${SUCTION.map(([k, l], i) => `<span data-o="${k}" style="left:${(i * 100 / 3).toFixed(2)}%">${l}</span>`).join("")}</div>
     </div>
+    <div class="lg panel cg" hidden aria-label="CleanGenius">
+      <span class="cgl t">CleanGenius</span>
+      <div class="seg cgs" role="radiogroup" aria-label="CleanGenius"><span class="lg well"></span><span class="lg lens"></span></div>
+      <div class="seg cgm" role="radiogroup" aria-label="CleanGenius mode" hidden><span class="lg well"></span><span class="lg lens"></span></div>
+    </div>
   </section>
 
   <nav class="lg tabbar" aria-label="Tabs">
@@ -1304,7 +1325,7 @@ class MovaGlassCard extends CardBase {
       vac: id("vacuum", ""), state: id("sensor", "state"), battery: id("sensor", "battery_level"), error: id("sensor", "error"), problem: id("binary_sensor", "problem"),
       wash: id("sensor", "self_wash_base_status"), autoEmpty: id("sensor", "auto_empty_status"), room: id("sensor", "current_room"),
       progress: id("sensor", "cleaning_progress"), area: id("sensor", "cleaned_area"), time: id("sensor", "cleaning_time"), dryProg: id("sensor", "drying_progress"),
-      history: id("sensor", "cleaning_history"), map: id("camera", "map"), mode: id("select", "cleaning_mode"), suction: id("select", "suction_level"),
+      history: id("sensor", "cleaning_history"), map: id("camera", "map"), mode: id("select", "cleaning_mode"), suction: id("select", "suction_level"), cleangenius: id("select", "cleangenius"), cleangenius_mode: id("select", "cleangenius_mode"),
       btnWash: id("button", "self_clean"), btnDry: id("button", "manual_drying"), btnEmpty: id("button", "start_auto_empty"),
       volume: id("number", "volume"), dnd: id("switch", "dnd"), dndStart: id("text", "dnd_start"), dndEnd: id("text", "dnd_end"),
       shortcuts: id("sensor", "shortcuts"), schedules: id("sensor", "schedules"), maint: id("binary_sensor", "maintenance"), mop_pad: id("sensor", "mop_pad"),
@@ -1737,6 +1758,19 @@ class MovaGlassCard extends CardBase {
     if (seg.dataset.k !== key) { seg.dataset.k = key; seg.querySelectorAll("button").forEach((b) => b.remove()); opts.forEach((o) => seg.insertAdjacentHTML("beforeend", `<button class="t" role="radio" data-act="mode" data-o="${o}" data-pk="mode:${o}">${MODE_LABEL[o]}</button>`)); }
     const mOk = on && this.ok("mode");
     seg.querySelectorAll("button").forEach((b) => { const s = b.dataset.o === cur; b.classList.toggle("on", s); b.setAttribute("aria-checked", s); b.disabled = !mOk; });
+    // CleanGenius (hidden when the entity is absent/unavailable)
+    const cg = cleangeniusView(this.st("cleangenius"), this.st("cleangenius_mode")), cgBox = this.$(".cg");
+    if (cgBox) {
+      cgBox.hidden = !cg.show;
+      const fill = (seg, opts, L, act, cur, show) => {
+        seg.hidden = !show; if (!show) return;
+        const k = opts.join() + "|" + this._phone;
+        if (seg.dataset.k !== k) { seg.dataset.k = k; seg.querySelectorAll("button").forEach((b) => b.remove()); opts.forEach((o) => seg.insertAdjacentHTML("beforeend", `<button class="t" role="radio" data-act="${act}" data-o="${o}" data-pk="${act}:${o}">${L[o]}</button>`)); }
+        seg.querySelectorAll("button").forEach((b) => { const s = b.dataset.o === cur; b.classList.toggle("on", s); b.setAttribute("aria-checked", s); b.disabled = !on; });
+      };
+      fill(this.$(".seg.cgs"), cg.opts, CG_LABEL, "cg", cg.cur, cg.show);
+      fill(this.$(".seg.cgm"), cg.modeOpts, CGM_LABEL, "cgm", cg.modeCur, cg.showMode);
+    }
     // suction (committed on release)
     const sl = this.$(".slider"), sOk = on && this.ok("suction"), sv = this.sv("suction"), si = Math.max(0, SUCTION.findIndex((s) => s[0] === sv));
     sl.classList.toggle("disabled", !sOk); sl.setAttribute("aria-disabled", !sOk); sl.tabIndex = sOk ? 0 : -1;
@@ -1776,6 +1810,8 @@ class MovaGlassCard extends CardBase {
       case "home": this.call("home", "vacuum", "return_to_base", {}, vac); break;
       case "locate": this.call("locate", "vacuum", "locate", {}, vac); break;
       case "mode": if (b.dataset.o !== this._modeKey()) this.call("mode:" + b.dataset.o, "select", "select_option", { option: b.dataset.o }, { entity_id: E.mode }); break;
+      case "cg": if (b.dataset.o !== this.sv("cleangenius")) this.call("cg:" + b.dataset.o, "select", "select_option", { option: b.dataset.o }, { entity_id: E.cleangenius }); break;
+      case "cgm": if (b.dataset.o !== this.sv("cleangenius_mode")) this.call("cgm:" + b.dataset.o, "select", "select_option", { option: b.dataset.o }, { entity_id: E.cleangenius_mode }); break;
       case "wash": this.call("wash", "button", "press", {}, { entity_id: E.btnWash }); break;
       case "dry": this.call("dry", "button", "press", {}, { entity_id: E.btnDry }); break;
       case "empty": this.call("empty", "button", "press", {}, { entity_id: E.btnEmpty }); break;
@@ -2354,4 +2390,4 @@ if (typeof customElements !== "undefined" && !customElements.get("mova-glass-car
   console.info(`%c MOVA-GLASS-CARD %c ${VERSION} `, "color:#fff;background:#0A84FF;font-weight:700", "color:#0A84FF;background:#fff");
 }
 
-export { planLoadDecision, choosePlan, resolveMapConfig, viewedMapId, isViewingActive, followSel, floorChips, resolveActive, mapsRetryDecision, segmentPath, mergePath, decimate };
+export { CG_LABEL, CGM_LABEL, cleangeniusView, planLoadDecision, choosePlan, resolveMapConfig, viewedMapId, isViewingActive, followSel, floorChips, resolveActive, mapsRetryDecision, segmentPath, mergePath, decimate };
