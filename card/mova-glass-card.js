@@ -1210,6 +1210,7 @@ class MovaGlassCard extends CardBase {
     this._plans = {}; this._loaded = null; this._lastPlan = null; this._loading = false; clearTimeout(this._planT);
     this._planKey = null; this._sel = []; this._zone = null;
     if (this._root) this._full();
+    if (this._hass) this._maybeLoadPlan(); // reset above can be swallowed by the set-hass guard
   }
 
   set hass(h) {
@@ -1233,6 +1234,7 @@ class MovaGlassCard extends CardBase {
     this._onWin = () => this._full(); // iPhone toolbars show and hide without resizing the card's box
     window.addEventListener("resize", this._onWin);
     if (this._cfg) this._full();
+    if (this._hass) this._maybeLoadPlan(); // hass is often set before attach
   }
   disconnectedCallback() {
     if (this._ro) this._ro.disconnect(); (this._rechk || []).forEach(clearTimeout);
@@ -1280,16 +1282,19 @@ class MovaGlassCard extends CardBase {
   async _loadPlan(mapId, updatedAt) {
     if (!this._hass || !this._cfg) return;
     const reqId = mapId == null ? null : String(mapId);
+    const tok = this._planReq = (this._planReq || 0) + 1; // stale-response guard
     this._loaded = { mapId: reqId, updatedAt }; // optimistic: a duplicate burst for the same map won't refetch
     this._loading = true; this._update();        // banner becomes a transient loading state
     const r = await this._rest("mova_map_plan", mapId == null ? {} : { map_id: mapId });
+    if (tok !== this._planReq) return; // a newer request superseded this one
     this._loading = false;
     const plan = r.ok && r.body && Array.isArray(r.body.rooms) && r.body.rooms.length ? r.body : null;
     if (plan) {
-      const pid = plan.map_id != null ? String(plan.map_id) : reqId;
-      if (pid != null) this._plans[pid] = plan;
+      const pid = plan.map_id != null ? String(plan.map_id) : null;
+      if (reqId != null) this._plans[reqId] = plan;
+      if (pid != null) this._plans[pid] = plan; // reachable by either id
       this._lastPlan = plan;
-      this._loaded = { mapId: pid != null ? pid : reqId, updatedAt };
+      this._loaded = { mapId: reqId, updatedAt }; // keyed by the requested/active id so it can't drift
     } // else: leave _loaded as the attempted key so a down add-on isn't polled repeatedly for the same map
     this._rebuildModel();
     this._update(true);
@@ -1668,7 +1673,7 @@ class MovaGlassCard extends CardBase {
     const M = this._M, setup = this.$(".setup");
     setup.style.display = M ? "none" : "flex";
     this.$(".planwrap").style.display = M ? "" : "none";
-    if (!M) { setup.innerHTML = "<div><b>Add the plan to the card config.</b><br>Run <b>tools/export_plan.py</b> on the add-on's map and paste its output under <b>plan:</b>.</div>"; this.$(".pfoot .f1").textContent = ""; this.$(".pfoot .f2").textContent = ""; return; }
+    if (!M) { setup.innerHTML = "<div><b>Waiting for the map plan.</b><br>The card auto-loads the active map's plan via the rest_command package; a static <b>plan:</b> in the card config is only a fallback.</div>"; this.$(".pfoot .f1").textContent = ""; this.$(".pfoot .f2").textContent = ""; return; }
     const mp = this._mapAttrs();
     // staleness: a known map id or room list that differs from the plan's. Unknown is not stale
     const roomIds = mp.rooms && typeof mp.rooms === "object" ? Object.keys(mp.rooms).map(String).sort().join() : null;

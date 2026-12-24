@@ -10,7 +10,7 @@ It reads the entities the add-on publishes (`<domain>.<entity_prefix>_<suffix>`)
 2. Settings > Dashboards > three-dot menu > Resources > Add resource: URL `/local/mova-glass/mova-glass-card.js?v=0.1.31`, type JavaScript module. Change `?v=` when you update the file, so browsers fetch the new one.
 3. Add a card with the YAML from `config.example.yaml`, then replace its `plan` with your own (below).
 
-The browser console shows `MOVA-GLASS-CARD 0.1.30` when it loaded.
+The browser console shows `MOVA-GLASS-CARD` and its version when it loaded.
 
 Optional parts of the Drive tab:
 

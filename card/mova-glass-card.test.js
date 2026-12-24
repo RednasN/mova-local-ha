@@ -65,3 +65,9 @@ test('nothing anywhere -> null', () => {
 test('no active id but a last good plan exists -> last good', () => {
   assert.equal(choosePlan({ 1: A }, null, A, S), A);
 });
+
+test('planLoadDecision: loaded id of different type/format than active does not refetch', () => {
+  // _loaded is keyed by the active id (stringified), so a numeric 309 active vs "309" loaded must not loop
+  assert.deepEqual(planLoadDecision({ mapId: '309' }, { mapId: 309 }), { load: false, mapId: '309' });
+  assert.deepEqual(planLoadDecision({ mapId: 309, updatedAt: 5 }, { mapId: '309', updatedAt: '5' }), { load: false, mapId: '309' });
+});
