@@ -21,7 +21,7 @@ export const FURNITURE_TOOL = 'furniture'; // click: place; drag an existing ite
 const ellipse = (b) => [Math.round((b[0] + b[2]) / 2), Math.round((b[1] + b[3]) / 2),
   Math.max(1, Math.round((b[2] - b[0]) / 2)), Math.max(1, Math.round((b[3] - b[1]) / 2))];
 
-export function installTools(svg, { coords, staging, onChange, getTool, onSplit, getOpts, getFurniture }) {
+export function installTools(svg, { coords, staging, onChange, getTool, onSplit, getOpts, getFurniture, getBusy }) {
   let drag = null; // { kind, a:{x,y} mm, b:{x,y} mm, pxA, pxB, pointerId }
 
   function toPx(ev) {
@@ -45,6 +45,7 @@ export function installTools(svg, { coords, staging, onChange, getTool, onSplit,
 
   function onDown(ev) {
     if (ev.button !== undefined && ev.button !== 0) return;
+    if (getBusy && getBusy()) return; // an apply / destructive run is in progress: ignore draws
     const kind = getTool();
     if (!BOX_KINDS.includes(kind) && !LINE_KINDS.includes(kind) && kind !== SPLIT_TOOL
       && kind !== CARPET_TOOL && kind !== FURNITURE_TOOL) return; // select: nothing to draw

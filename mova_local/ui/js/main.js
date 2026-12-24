@@ -44,11 +44,7 @@ async function boot() {
 
   // #12: the add-on has no saved map yet (HTTP 200 with map:false).
   if (!map || map.map === false) {
-    const reason = (map && map.reason) || 'De robot heeft nog geen opgeslagen kaart gestuurd.';
-    showMessage('<div class="ov-card crit"><span class="badge">geen kaart &middot; #12</span>'
-      + '<h3>Nog geen kaart</h3><p>' + escapeHtml(reason)
-      + '</p><p class="mini">Start eenmalig een korte clean en stuur de robot terug naar het dock, '
-      + 'daarna verschijnt de kaart.</p></div>');
+    showNoMap(map);
     return;
   }
 
@@ -68,6 +64,9 @@ async function boot() {
   const rmOpts = { isRemoved: (k, i) => staging.isBaselineRemoved(k, i) };
   let tool = 'select';
   let busy = false;
+  let locked = false; // after a stale/deleted map: stay busy until the page is reloaded
+  const getBusy = () => busy;
+  const ROOMS_ONLY = new Set(['room_settings', 'room_floor', 'room_order']); // api/rooms/*: not reflected in api/map
   // installTools reads the transform through this proxy so it follows refreshes after apply.
   const coords = { mmToPx: (p) => t.mmToPx(p), pxToMm: (p) => t.pxToMm(p) };
 
@@ -83,18 +82,19 @@ async function boot() {
     panels.renderStaging(stagingEl, headEl, staging.items(), {
       busy,
       onApply: apply,
-      onUndo: () => { staging.undo(); refresh(); },
-      onRemove: (id) => { staging.remove(id); refresh(); },
+      onUndo: () => { if (busy) return; staging.undo(); refresh(); },
+      onRemove: (id) => { if (busy) return; staging.remove(id); refresh(); },
     });
   }
 
   // After an edit is sent, the robot re-uploads its saved map a moment later. Poll api/map
   // until the edit-relevant fields change (or a 2-minute cap), so we never reload a stale map.
-  async function waitForMapChange(sig0, total) {
+  async function waitForMapChange(sig0, total, allowEmpty) {
     const deadline = Date.now() + 120000;
     let last = null, attempt = 0;
     for (;;) {
       const m = await api.getMap().catch(() => null);
+      if (allowEmpty && m && m.map === false) return m;
       if (m && m.map !== false) {
         last = m;
         if (mapSig(m) !== sig0) return m;
@@ -106,6 +106,18 @@ async function boot() {
     }
   }
 
+  function staleReload(text) {
+    locked = true;
+    setStatus(text, true);
+    setTimeout(() => location.reload(), 5000);
+  }
+  async function applyMap(m) {
+    map = m; t = makeTransform(m);
+    staging = createStaging(m);
+    renderMap(overlay, m, t, rmOpts);
+    if (title) title.textContent = 'Kaart \u2014 ' + (m.name || ('Map ' + m.map_id));
+  }
+
   async function apply() {
     const items = staging.items();
     if (!items.length || busy) return;
@@ -115,22 +127,30 @@ async function boot() {
       const edits = staging.buildEdits();
       const res = await runQueue(edits, { api, report: (s) => panels.renderStatus(statusEl, s) });
       if (res.done) {
-        const m = await waitForMapChange(sig0, edits.length);
-        if (m && m.map !== false) {
-          map = m; t = makeTransform(m);
-          staging = createStaging(m);
-          renderMap(overlay, m, t, rmOpts);
+        const roomsOnly = edits.every((e) => ROOMS_ONLY.has(e.kind));
+        const m = roomsOnly ? await api.getMap().catch(() => null) : await waitForMapChange(sig0, edits.length);
+        if (!m || m.map === false || (!roomsOnly && mapSig(m) === sig0)) {
+          staleReload('Kon niet bevestigen dat de robot de kaart bijwerkte \u2014 ververs de pagina (wordt automatisch herladen).');
         } else {
-          staging = createStaging(map);
+          await applyMap(m);
+          panels.renderStatus(statusEl, { phase: 'done', index: edits.length, total: edits.length });
         }
-        panels.renderStatus(statusEl, { phase: 'done', index: edits.length, total: edits.length });
+      } else {
+        // Part of the queue was already sent: rebuild the baseline from the live map so nothing is re-sent.
+        const m = await api.getMap().catch(() => null);
+        if (m && m.map !== false) await applyMap(m); else staging = createStaging(map);
+        panels.renderStatus(statusEl, { phase: 'error', index: res.failedIndex, total: edits.length,
+          edit: edits[res.failedIndex], error: res.error });
+        const p = document.createElement('p'); p.className = 'note';
+        p.textContent = 'Niet-verstuurde wijzigingen zijn gewist; stel ze opnieuw samen.';
+        statusEl.appendChild(p);
       }
-      // on failure the staged edits are kept so the user can retry; the status panel shows the error
     } catch (e) {
       panels.renderStatus(statusEl, { phase: 'error', index: 0, total: 1, error: e });
     } finally {
-      busy = false; refresh();
-      if (!staging.items().length) wallStaged.clear();
+      try { roomsData = await api.getRooms(); } catch { /* keep the old values */ }
+      if (!locked) busy = false;
+      refresh();
       drawWalls(); drawBackup(); drawFloor();
       typeStaged = false;
       drawRoomPanel(); drawActiveMap(); drawDestructive();
@@ -147,11 +167,23 @@ async function boot() {
   let editSeq = 0;
   const currentRoom = () => (map.rooms || []).find((r) => r.id === selectedRoom) || null;
   function stageRoom(kind, payload, label) {
+    if (busy) { setStatus('Bezig\u2026 wacht tot de huidige actie klaar is.', true); return; }
+    if (kind === 'room_order') staging.items().filter((e) => e.kind === 'room_order').forEach((e) => staging.remove(e.id));
     staging.add({ id: 'r' + (++editSeq), kind, payload, label });
     refresh(); drawRoomPanel();
   }
   function moveRoom(delta) {
-    const ids = (map.rooms || []).map((r) => r.id);
+    // Base: the latest staged order, else the cleaning order from GET api/rooms; hidden rooms cannot be ordered.
+    const hidden = new Set((map.rooms || []).filter((r) => r.hidden).map((r) => r.id));
+    for (const r of (roomsData && roomsData.rooms) || []) if (r.hidden) hidden.add(r.id);
+    for (const e of staging.items()) {
+      if (e.kind !== 'room_hidden') continue;
+      if (e.payload.hidden) hidden.add(e.payload.room); else hidden.delete(e.payload.room);
+    }
+    const staged = staging.items().filter((e) => e.kind === 'room_order').pop();
+    const base = staged ? staged.payload.order : (roomsData && Array.isArray(roomsData.order) ? roomsData.order : null);
+    if (!base) { setStatus('Kamervolgorde niet beschikbaar.', true); return; }
+    const ids = base.filter((id) => !hidden.has(id));
     const i = ids.indexOf(selectedRoom), j = i + delta;
     if (i < 0 || j < 0 || j >= ids.length) return;
     [ids[i], ids[j]] = [ids[j], ids[i]];
@@ -180,6 +212,7 @@ async function boot() {
   }
   overlay.addEventListener('click', (ev) => {
     if (tool === 'erase') {
+      if (busy) { setStatus('Bezig\u2026 wacht tot de huidige actie klaar is.', true); return; }
       // Carpets / furniture: toggle a staged removal (id 'cr-<id>' / 'fr-<id>'; a staged move of that item is dropped).
       const ci = ev.target && ev.target.closest ? ev.target.closest('[data-carpet],[data-furniture]') : null;
       if (ci) {
@@ -220,6 +253,7 @@ async function boot() {
   function drawActiveMap() {
     panels.renderActiveMap(document.getElementById('active-map'), map.maps || [], {
       onSelect: async (id) => {
+        if (busy) { setStatus('Bezig\u2026 wacht tot de huidige actie klaar is.', true); return; }
         try {
           await api.send({ kind: 'select', body: { map_id: id } });
           location.reload();
@@ -228,6 +262,7 @@ async function boot() {
         }
       },
       onRename: (id, name) => {
+        if (busy) { setStatus('Bezig\u2026 wacht tot de huidige actie klaar is.', true); return; }
         staging.add({ id: 'maprename-' + id + '-' + Date.now(), kind: 'map_rename',
           payload: { map_id: id, name }, label: 'Kaart hernoemen: ' + name });
         refresh();
@@ -252,6 +287,7 @@ async function boot() {
     panels.renderBackup(document.getElementById('backup-box'), {
       ...vault, busy,
       onBackup: async () => {
+        if (busy) { setStatus('Bezig\u2026 wacht tot de huidige actie klaar is.', true); return; }
         setStatus('Backup maken\u2026');
         try { await api.send({ kind: 'backup', body: { map_id: map.map_id } }); setStatus('Backup gemaakt.'); }
         catch (e) { setStatus('Backup mislukt: ' + errMsg(e), true); }
@@ -265,6 +301,7 @@ async function boot() {
     panels.renderMultiFloor(document.getElementById('floor-box'), {
       ...floor, busy,
       onToggle: async (on) => {
+        if (busy) { setStatus('Bezig\u2026 wacht tot de huidige actie klaar is.', true); return; }
         try {
           await api.send({ kind: 'multi_floor', body: { on } });
           setStatus('Meerdere verdiepingen ' + (on ? 'aan.' : 'uit.'));
@@ -276,7 +313,10 @@ async function boot() {
   // Walls: key "<roomId>:<index>"; the backend wants the wall's stored coords (Segment.orig) and the
   // new position on its axis (x for a vertical wall, y for a horizontal one), in 10 cm steps.
   let wallSel = null;
-  const wallStaged = new Map(); // key -> staged position (mm)
+  const stagedWallPos = (key) => {
+    const e = staging.items().filter((x) => x.kind === 'wall_move' && x.id === 'wall-' + key).pop();
+    return e ? e.payload.position : undefined;
+  };
   function wallList() {
     const out = [];
     for (const r of (map.floor_plan && map.floor_plan.rooms) || []) {
@@ -289,13 +329,14 @@ async function boot() {
         const key = r.id + ':' + i;
         out.push({ key, roomId: r.id, orig: o, vertical, ok,
           label: 'Kamer ' + ((room && room.name) || r.id) + ' \u2014 muur ' + (i + 1),
-          position: wallStaged.has(key) ? wallStaged.get(key) : (vertical ? w.x0 : w.y0),
-          staged: wallStaged.has(key) });
+          position: stagedWallPos(key) !== undefined ? stagedWallPos(key) : (vertical ? w.x0 : w.y0),
+          staged: stagedWallPos(key) !== undefined });
       });
     }
     return out;
   }
   function stageWall(opt) {
+    if (busy) { setStatus('Bezig\u2026 wacht tot de huidige actie klaar is.', true); return; }
     const w = wallList().find((x) => x.key === wallSel);
     if (!w || !w.ok) return;
     const pos = opt.delta !== undefined ? w.position + opt.delta : snapWall(w.position, opt.position - w.position);
@@ -304,7 +345,6 @@ async function boot() {
     if (staging.items().some((e) => e.id === id)) staging.remove(id);
     staging.add({ id, kind: 'wall_move', payload: { room: w.roomId, wall: w.orig, position: pos },
       label: w.label + ': ' + (w.vertical ? 'x' : 'y') + ' \u2192 ' + pos + ' mm' });
-    wallStaged.set(w.key, pos);
     refresh(); drawWalls();
   }
   function drawWalls() {
@@ -313,6 +353,8 @@ async function boot() {
       onSelect: (k) => { wallSel = k; drawWalls(); },
       onMove: stageWall,
       onReset: () => {
+        if (busy) { setStatus('Bezig\u2026 wacht tot de huidige actie klaar is.', true); return; }
+        staging.items().filter((e) => e.kind === 'wall_move').forEach((e) => staging.remove(e.id)); // the reset supersedes them
         staging.items().filter((e) => e.kind === 'wall_reset').forEach((e) => staging.remove(e.id));
         staging.add({ id: 'wall-reset', kind: 'wall_reset', payload: {}, label: 'Muren resetten' });
         refresh();
@@ -400,26 +442,34 @@ async function boot() {
       setStatus(spec.label + ': bezig (backup + uitvoeren), even geduld\u2026');
       await api.send({ kind: spec.kind, body: spec.body });
       form.confirm[op] = '';
-      if (op === 'split') form.splitLine = null;
       setStatus(spec.label + ' verstuurd. Wachten op de nieuwe kaart\u2026');
-      const m = await waitForMapChange(sig0, 1);
-      if (m && m.map !== false) {
+      const m = await waitForMapChange(sig0, 1, op === 'delete');
+      if (m && m.map === false) {
+        locked = true; staging = createStaging(map);
+        overlay.replaceChildren();
+        showNoMap(m);
+        setStatus(spec.label + ' klaar: er is geen kaart meer.');
+      } else if (m && mapSig(m) !== sig0) {
         map = m; t = makeTransform(m); staging = createStaging(m);
         renderMap(overlay, m, t, rmOpts);
         if (title) title.textContent = 'Kaart \u2014 ' + (m.name || ('Map ' + m.map_id));
+        setStatus(spec.label + ' klaar.');
+      } else {
+        staleReload(spec.label + ': kon niet bevestigen dat de robot de kaart bijwerkte \u2014 ververs de pagina (wordt automatisch herladen).');
       }
-      setStatus(spec.label + ' klaar.');
     } catch (e) {
       setStatus(spec.label + ' mislukt: ' + errMsg(e), true);
     } finally {
-      busy = false; tool = 'select'; drawRail();
-      wallStaged.clear(); refresh();
+      if (!locked) busy = false;
+      tool = 'select'; drawRail();
+      form.splitLine = null; renderPending(overlay, null, coords);
+      refresh();
       drawWalls(); drawBackup(); drawFloor(); drawRoomPanel(); drawActiveMap(); drawDestructive();
     }
   }
 
   installTools(overlay, {
-    coords, staging: { add: (e) => staging.add(e), remove: (id) => staging.remove(id), items: () => staging.items() },
+    coords, getBusy, staging: { add: (e) => staging.add(e), remove: (id) => staging.remove(id), items: () => staging.items() },
     onChange: refresh, getTool: () => tool, getOpts: () => itemOpts, getFurniture: () => map.furniture,
     onSplit: (box) => {
       if (busy) return;
@@ -438,7 +488,18 @@ async function boot() {
 // Excludes robot/live position, which change on their own and would be false positives.
 function mapSig(m) {
   if (!m) return '';
-  return JSON.stringify([m.lists, m.rooms, m.walls, m.no_go, m.no_mop, m.floor_plan, m.carpets, m.furniture]);
+  return JSON.stringify([m.lists, m.rooms, m.walls, m.no_go, m.no_mop, m.floor_plan, m.carpets, m.furniture, m.name, m.rotation]);
+}
+
+function showNoMap(map) {
+  const reason = (map && map.reason) || 'De robot heeft nog geen opgeslagen kaart gestuurd.';
+  const msg = document.getElementById('map-message');
+  if (!msg) return;
+  msg.innerHTML = '<div class="ov-card crit"><span class="badge">geen kaart &middot; #12</span>'
+    + '<h3>Nog geen kaart</h3><p>' + escapeHtml(reason)
+    + '</p><p class="mini">Start eenmalig een korte clean en stuur de robot terug naar het dock, '
+    + 'daarna verschijnt de kaart.</p></div>';
+  msg.hidden = false;
 }
 
 function escapeHtml(s) {

@@ -149,15 +149,18 @@ export function renderStatus(el, state) {
   if (!state) return;
   const n = (state.index || 0) + 1, total = state.total;
   const name = state.edit && state.edit.kind ? state.edit.kind : '';
+  const ZONE = ['no_go', 'no_mop', 'walls', 'passable', 'impassable', 'ramps', 'curtains', 'low_lying'];
+  const unit = ZONE.includes(name) ? 'Zone' : 'Wijziging';
   if (state.phase === 'sending') {
-    el.appendChild(h('p', 'note', 'Zone ' + n + '/' + total + ' — versturen… (' + name + ')'));
+    el.appendChild(h('p', 'note', unit + ' ' + n + '/' + total + ' — versturen… (' + name + ')'));
   } else if (state.phase === 'waiting') {
-    el.appendChild(h('p', 'note', 'Zone ' + n + '/' + total + ' — robot uploadt… (poging ' + state.attempt + ')'));
+    const lead = state.edit ? unit + ' ' + n + '/' + total : 'Bezig…';
+    el.appendChild(h('p', 'note', lead + ' — robot uploadt… (poging ' + state.attempt + ')'));
   } else if (state.phase === 'done') {
     el.appendChild(h('p', 'note', 'Klaar — alle wijzigingen toegepast.'));
   } else if (state.phase === 'error') {
     const msg = state.error && state.error.message ? state.error.message : String(state.error);
-    const p = h('p', 'note', 'Fout bij zone ' + n + '/' + total + ' (' + name + '): ' + msg);
+    const p = h('p', 'note', 'Fout bij ' + unit.toLowerCase() + ' ' + n + '/' + total + ' (' + name + '): ' + msg);
     p.style.color = 'var(--crit)';
     el.appendChild(p);
   }
