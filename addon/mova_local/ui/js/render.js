@@ -181,6 +181,21 @@ export function renderMap(svg, map, t) {
   group(svg, 'ov-pending');
 }
 
+// staged (not-yet-applied) edits: draw each one as a persistent pending shape, so a staged
+// zone stays visible on the map until Apply. Kept in its own group across list redraws.
+export function renderStaged(svg, items, t) {
+  let g = svg.querySelector('g.ov-staged');
+  if (!g) g = group(svg, 'ov-staged');
+  g.replaceChildren();
+  for (const e of items || []) {
+    const b = boxOf(e && e.payload && e.payload.item && e.payload.item.box);
+    if (!b) continue;
+    const shape = (LISTS[e.kind] && LISTS[e.kind][1]) || 'box';
+    if (shape === 'line') drawLine(g, t, b, 'ov-pending-shape ov-pending-line', { staged: e.id });
+    else drawPoly(g, t, b, 'ov-pending-shape', { staged: e.id });
+  }
+}
+
 // shape (mm): {kind:'rect', box:[x0,y0,x1,y1]} | {kind:'line', box:[...]} | {kind:'poly', points:[{x,y}...]}
 // A bare {box} is a rect. Pass null to clear. Redrawn from scratch on every call.
 export function renderPending(svg, shape, t) {

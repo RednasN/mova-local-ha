@@ -1,7 +1,7 @@
 // main.js — bootstrap. View-only first cut: load the map, render it, handle #12 and errors.
 import { createApi } from './api.js?v=2';
 import { makeTransform } from './coords.js?v=2';
-import { renderMap } from './render.js?v=2';
+import { renderMap, renderStaged } from './render.js?v=2';
 import { createStaging } from './staging.js?v=2';
 import { runQueue } from './queue.js?v=2';
 import { installTools } from './tools.js?v=2';
@@ -68,12 +68,14 @@ async function boot() {
   const coords = { mmToPx: (p) => t.mmToPx(p), pxToMm: (p) => t.pxToMm(p) };
 
   function drawRail() { panels.renderToolRail(railEl, { onPick: (k) => { tool = k; drawRail(); }, active: tool }); }
+  function drawStaged() { renderStaged(overlay, staging.items(), t); }
+  function refresh() { drawStaging(); drawStaged(); }
   function drawStaging() {
     panels.renderStaging(stagingEl, headEl, staging.items(), {
       busy,
       onApply: apply,
-      onUndo: () => { staging.undo(); drawStaging(); },
-      onRemove: (id) => { staging.remove(id); drawStaging(); },
+      onUndo: () => { staging.undo(); refresh(); },
+      onRemove: (id) => { staging.remove(id); refresh(); },
     });
   }
 
@@ -99,15 +101,15 @@ async function boot() {
     } catch (e) {
       panels.renderStatus(statusEl, { phase: 'error', index: 0, total: 1, error: e });
     } finally {
-      busy = false; drawStaging();
+      busy = false; refresh();
     }
   }
 
   installTools(overlay, {
-    coords, staging: { add: (e) => staging.add(e) }, onChange: drawStaging, getTool: () => tool,
+    coords, staging: { add: (e) => staging.add(e) }, onChange: refresh, getTool: () => tool,
   });
   drawRail();
-  drawStaging();
+  refresh();
 }
 
 function escapeHtml(s) {
