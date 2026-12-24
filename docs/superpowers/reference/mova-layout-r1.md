@@ -38,3 +38,16 @@ The heuristic is implemented and derived from a mature integration, but only MOV
 3. If wrong, the fix is to expose `map_layout` (A/B/C) in the new UI and let the user pick; the decode is otherwise unchanged.
 
 **Decision:** proceed with the build. Room-editing tasks assume `layout_for` is correct and add a `map_layout` override control as the documented fallback.
+
+## Live result (2026-12-24, read-only via Supervisor core API)
+
+Read `camera.drame_l40s_ultra_pro_map` attributes on the user's running robot (device slug `drame_l40s_ultra_pro`, map_id 309, state idle). Layout decode is correct:
+
+- room 1: Living Room (type 1, color_index 0)
+- room 2: Dining Hall (type 5, color_index 1)
+
+Valid ids, sensible type-based names, no "Room N" placeholders, no errors. `layout_for` works for this robot (MOVA/Dreame L40s Ultra Pro). R1 is resolved in practice; a `map_layout` override is not needed unless re-mapping changes this.
+
+Open items:
+- Only 2 segmented rooms exist; confirm this matches the home (robot segmentation, not a decode bug) before assuming more.
+- The camera entity exposes `calibration_points`; the `api/map` web endpoint (per Task-1) exposes `left/top/grid/height/scale` instead, which `coords.js` consumes. VERIFY `api/map`'s actual JSON shape at the start of the DOM phase; if it returns `calibration_points` rather than those fields, extend `coords.makeTransform` to accept calibration points (3-point affine). Live calibration_points for reference: (0,0)->(92,1444), (1000,0)->(172,1444), (0,1000)->(92,1364).
