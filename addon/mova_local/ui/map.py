@@ -117,6 +117,8 @@ class MapPage:
                        ("GET", "/js/queue.js"): (_file("js/queue.js"), "ingress"),
                        ("GET", "/js/api.js"): (_file("js/api.js"), "ingress"),
                        ("GET", "/js/render.js"): (_file("js/render.js"), "ingress"),
+                       ("GET", "/js/tools.js"): (_file("js/tools.js"), "ingress"),
+                       ("GET", "/js/panels.js"): (_file("js/panels.js"), "ingress"),
                        ("GET", "/js/main.js"): (_file("js/main.js"), "ingress"),
                        ("GET", "/api/map"): (self._map, "ha"),
                        ("GET", "/api/map/image"): (self._image, "ha")}
