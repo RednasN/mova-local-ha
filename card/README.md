@@ -7,7 +7,7 @@ It reads the entities the add-on publishes (`<domain>.<entity_prefix>_<suffix>`)
 ## Install
 
 1. Copy this `card/` folder to `/config/www/mova-glass/`. The card loads `station.png` from the folder it is served from, so keep the two files together.
-2. Settings > Dashboards > three-dot menu > Resources > Add resource: URL `/local/mova-glass/mova-glass-card.js?v=0.1.33`, type JavaScript module. Change `?v=` when you update the file, so browsers fetch the new one.
+2. Settings > Dashboards > three-dot menu > Resources > Add resource: URL `/local/mova-glass/mova-glass-card.js?v=0.1.34`, type JavaScript module. Change `?v=` when you update the file, so browsers fetch the new one.
 3. Add a card with the YAML from `config.example.yaml`, then replace its `plan` with your own (below).
 
 The browser console shows `MOVA-GLASS-CARD` and its version when it loaded.
@@ -63,6 +63,10 @@ Room ids repeat across maps, so give each map its own overrides under `maps`, ke
       "310":
         room_names: {"1": "Bedroom"}
         hide_furniture: [4]
+
+### Cleaning path
+
+While the robot cleans, the plan shows where it has been: a white serpentine sweep line (a cooler tint for mop-only strokes), the robot marker at its live position, and amber pins for obstacles it found. This needs the `rest_command.mova_map_path` package from [docs/ha/mova_map_path.yaml](../docs/ha/mova_map_path.yaml); the card also uses the `live_path` attribute on `camera.<prefix>_map` for an immediate trail even before that package is installed. The path resets when a new clean starts or the active map changes. When the robot is docked, a clock button on the plan loads the last clean's path; tap it again to clear. On a non-active floor the path and robot are hidden. Without any of this the card simply shows the plan and no path.
 
 ## Layout
 

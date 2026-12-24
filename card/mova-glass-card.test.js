@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { planLoadDecision, choosePlan, resolveMapConfig, viewedMapId, isViewingActive, followSel, floorChips, resolveActive, mapsRetryDecision } from './mova-glass-card.js';
+import { planLoadDecision, choosePlan, resolveMapConfig, viewedMapId, isViewingActive, followSel, floorChips, resolveActive, mapsRetryDecision, segmentPath, mergePath, decimate } from './mova-glass-card.js';
 
 // ---------- planLoadDecision: when to (re)fetch a plan ----------
 
@@ -151,4 +151,119 @@ test('mapsRetryDecision caps retries', () => {
   assert.equal(mapsRetryDecision(0), true);
   assert.equal(mapsRetryDecision(2), true);
   assert.equal(mapsRetryDecision(3), false);
+});
+
+// ---------- segmentPath: points -> pen-up-separated polylines ----------
+
+test('uppercase kind starts a new polyline (pen up); plain points continue (pen down)', () => {
+  const segs = segmentPath([[0, 0, 'S'], [1, 1], [2, 2], [10, 10, 'S'], [11, 11]]);
+  assert.equal(segs.length, 2);
+  assert.deepEqual(segs[0].pts, [[0, 0], [1, 1], [2, 2]]);
+  assert.deepEqual(segs[1].pts, [[10, 10], [11, 11]]);
+});
+
+test('lowercase kind on a chunk start continues the current stroke (pen down)', () => {
+  const segs = segmentPath([[0, 0, 'S'], [1, 1], [2, 2, 's'], [3, 3]]);
+  assert.equal(segs.length, 1);
+  assert.deepEqual(segs[0].pts, [[0, 0], [1, 1], [2, 2], [3, 3]]);
+});
+
+test('kind tags the piece: S/W = sweep, M = mop; a 4th pass element is ignored', () => {
+  const segs = segmentPath([[0, 0, 'S', 1], [1, 1], [2, 2, 'M', 2], [3, 3], [4, 4, 'W']]);
+  assert.deepEqual(segs.map((s) => s.kind), ['S', 'M', 'W']);
+  assert.deepEqual(segs[1].pts, [[2, 2], [3, 3]]);
+});
+
+test('k scales coordinates to mm', () => {
+  const segs = segmentPath([[1, 2, 'S'], [3, 4]], 10);
+  assert.deepEqual(segs[0].pts, [[10, 20], [30, 40]]);
+});
+
+test('a first point with no kind still opens a (sweep) stroke', () => {
+  const segs = segmentPath([[0, 0], [1, 1]]);
+  assert.equal(segs.length, 1);
+  assert.equal(segs[0].kind, 'S');
+  assert.deepEqual(segs[0].pts, [[0, 0], [1, 1]]);
+});
+
+test('segmentPath tolerates junk: non-array / short / non-finite points dropped', () => {
+  assert.deepEqual(segmentPath(null), []);
+  assert.deepEqual(segmentPath(undefined), []);
+  assert.deepEqual(segmentPath('nope'), []);
+  const segs = segmentPath([[0, 0, 'S'], null, [1], [NaN, 2], ['x', 'y'], [2, 2]]);
+  assert.deepEqual(segs[0].pts, [[0, 0], [2, 2]]);
+});
+
+// ---------- mergePath: cursor + append + reset ----------
+
+test('first chunk: points taken, cursor since = from + n', () => {
+  const s = mergePath({ id: null, points: [], since: 0 }, { id: 'a', from: 0, n: 2, k: 1, points: [[0, 0], [1, 1]] });
+  assert.equal(s.id, 'a');
+  assert.deepEqual(s.points, [[0, 0], [1, 1]]);
+  assert.equal(s.since, 2);
+});
+
+test('same id: next chunk appends, since advances by from + n', () => {
+  const s0 = mergePath({ id: null, points: [], since: 0 }, { id: 'a', from: 0, n: 2, points: [[0, 0], [1, 1]] });
+  const s1 = mergePath(s0, { id: 'a', from: 2, n: 2, points: [[2, 2], [3, 3]] });
+  assert.deepEqual(s1.points, [[0, 0], [1, 1], [2, 2], [3, 3]]);
+  assert.equal(s1.since, 4);
+});
+
+test('id change means a new clean: replace, do not append', () => {
+  const s0 = mergePath({ id: 'a', points: [[0, 0]], since: 1 }, { id: 'a', from: 1, n: 1, points: [[1, 1]] });
+  const s1 = mergePath(s0, { id: 'b', from: 0, n: 1, points: [[9, 9]] });
+  assert.equal(s1.id, 'b');
+  assert.deepEqual(s1.points, [[9, 9]]);
+  assert.equal(s1.since, 1);
+});
+
+test('obstacles are the latest full list, not accumulated', () => {
+  const s0 = mergePath({ id: 'a', points: [], since: 0 }, { id: 'a', from: 0, n: 1, points: [[0, 0]], obstacles: [[1, 1, 0]] });
+  const s1 = mergePath(s0, { id: 'a', from: 1, n: 1, points: [[1, 1]], obstacles: [[1, 1, 0], [2, 2, 1]] });
+  assert.deepEqual(s1.obstacles, [[1, 1, 0], [2, 2, 1]]);
+  // a chunk without obstacles keeps the last known list
+  const s2 = mergePath(s1, { id: 'a', from: 2, n: 1, points: [[2, 2]] });
+  assert.deepEqual(s2.obstacles, [[1, 1, 0], [2, 2, 1]]);
+});
+
+test('k carried from the first chunk and kept when a later chunk omits it', () => {
+  const s0 = mergePath({ id: null, points: [], since: 0 }, { id: 'a', from: 0, n: 1, k: 10, points: [[0, 0]] });
+  assert.equal(s0.k, 10);
+  const s1 = mergePath(s0, { id: 'a', from: 1, n: 1, points: [[1, 1]] });
+  assert.equal(s1.k, 10);
+});
+
+test('stored points capped at cap, keeping the newest', () => {
+  const s = mergePath({ id: 'a', points: [[0, 0], [1, 1], [2, 2]], since: 3 }, { id: 'a', from: 3, n: 2, points: [[3, 3], [4, 4]] }, 3);
+  assert.deepEqual(s.points, [[2, 2], [3, 3], [4, 4]]);
+  assert.equal(s.since, 5); // cursor is the server index, independent of local trimming
+});
+
+test('mergePath tolerates missing/garbage input', () => {
+  const s = mergePath(null, null);
+  assert.deepEqual(s.points, []);
+  assert.deepEqual(s.obstacles, []);
+  assert.equal(s.since, 0);
+});
+
+// ---------- decimate ----------
+
+test('decimate: under the budget returns as-is', () => {
+  const p = [[0, 0], [1, 1], [2, 2]];
+  assert.equal(decimate(p, 5), p);
+});
+
+test('decimate: over the budget strides, keeping first and last', () => {
+  const p = [[0, 0], [1, 1], [2, 2], [3, 3], [4, 4]];
+  const d = decimate(p, 3);
+  assert.equal(d.length, 3);
+  assert.deepEqual(d[0], [0, 0]);
+  assert.deepEqual(d[d.length - 1], [4, 4]);
+});
+
+test('decimate: junk input -> empty / unchanged', () => {
+  assert.deepEqual(decimate(null, 3), []);
+  const p = [[0, 0], [1, 1]];
+  assert.equal(decimate(p, 1), p); // max < 2 is a no-op
 });

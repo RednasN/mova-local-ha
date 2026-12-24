@@ -1,5 +1,5 @@
 // mova-glass-card: Home Assistant card for the MOVA V50 Ultra (mova-local add-on). One file, no dependency.
-const VERSION = "0.1.33";
+const VERSION = "0.1.34";
 
 const STYLE = `
 :host{display:block;height:100%}
@@ -732,6 +732,62 @@ function floorChips(maps, activeId, viewedId) {
   return list.map((m, i) => ({ id: String(m.map_id), name: String(m.name || `Floor ${i + 1}`), active: String(m.map_id) === String(act), viewed: String(m.map_id) === String(viewedId != null ? viewedId : act) }));
 }
 
+// ---------- cleaning path (live + history) ----------
+// Split a path_view `points` list into pen-up-separated polylines, in plan mm coordinates.
+// Each point is [x,y] | [x,y,kind] | [x,y,kind,pass]. A kind letter (S sweep, W sweep+mop, M mop)
+// marks where a piece starts: an UPPERCASE letter is a new stroke the robot did not draw from the
+// previous point (pen up -> start a new polyline); a lowercase letter, or no kind at all, continues
+// the current stroke (pen down). Coordinates are multiplied by `k` (the response scale, 1 or 10).
+// Returns [{ kind, pts: [[x,y],...] }, ...]; never throws.
+function segmentPath(points, k = 1) {
+  const out = [];
+  if (!Array.isArray(points)) return out;
+  const sc = Number.isFinite(+k) && +k ? +k : 1;
+  let cur = null, kind = "S";
+  for (const p of points) {
+    if (!Array.isArray(p) || p.length < 2) continue;
+    const x = +p[0] * sc, y = +p[1] * sc;
+    if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+    const c = typeof p[2] === "string" && p[2] ? p[2][0] : null;
+    const letter = c && c.toLowerCase() !== c.toUpperCase(); // a cased letter, not a digit/symbol
+    const penUp = letter && c === c.toUpperCase();
+    if (letter) kind = c.toUpperCase();
+    if (penUp || !cur) { cur = { kind, pts: [] }; out.push(cur); }
+    cur.pts.push([x, y]);
+  }
+  return out.filter((s) => s.pts.length);
+}
+
+// Merge an incremental path chunk into the accumulated path state.
+//   state: { id, k, points, obstacles, since }  (since = the next cursor to request)
+//   chunk: { id, from, n, k, points, obstacles, tracks }  (one GET /api/map/path response)
+// A chunk whose id differs from the state's means the path reset (a new clean): replace, don't append.
+// Otherwise the chunk's points are appended. `obstacles` is the latest full list, so it replaces (never
+// duplicates). Stored points are capped at `cap`, keeping the newest. Returns a NEW state; never throws.
+function mergePath(state, chunk, cap = 20000) {
+  const s = state && typeof state === "object" ? state : {};
+  const c = chunk && typeof chunk === "object" ? chunk : {};
+  const cPts = Array.isArray(c.points) ? c.points : [];
+  const cObs = Array.isArray(c.obstacles) ? c.obstacles : [];
+  const reset = s.id == null || s.id !== c.id;
+  let points = reset ? cPts.slice() : (Array.isArray(s.points) ? s.points : []).concat(cPts);
+  if (points.length > cap) points = points.slice(points.length - cap);
+  const obstacles = cObs.length ? cObs.slice() : reset ? [] : Array.isArray(s.obstacles) ? s.obstacles : [];
+  const from = Number.isFinite(+c.from) ? +c.from : 0;
+  const n = Number.isFinite(+c.n) ? +c.n : cPts.length;
+  return { id: c.id != null ? c.id : s.id, k: Number.isFinite(+c.k) && +c.k ? +c.k : s.k || 1, points, obstacles, since: from + n };
+}
+
+// Reduce a polyline to at most `max` points by uniform striding (keeps the first and last). Pure.
+function decimate(pts, max) {
+  if (!Array.isArray(pts)) return [];
+  if (pts.length <= max || max < 2) return pts;
+  const step = (pts.length - 1) / (max - 1), out = [];
+  for (let i = 0; i < max; i++) out.push(pts[Math.round(i * step)]);
+  return out;
+}
+const PATH_POLL_MS = 5000, PATH_DRAW_CAP = 4000; // poll cadence while cleaning; drawn-point budget
+
 // ---------- plan drawing (the mockup's lit model), parametrized by the model ----------
 function wood(c, R, x0, y0, x1, y1, dir, K, D) {
   c.save();
@@ -1151,13 +1207,14 @@ const HTML = `
         <div class="plan">
           <div class="glow"></div>
           <canvas class="house" aria-hidden="true"></canvas>
-          <svg class="ov" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Floor plan: tap rooms to select them"><g class="fx"></g><g class="sels"></g><g class="robot"></g><rect class="zone" style="display:none"/><line class="stem" stroke="rgba(255,255,255,.95)" stroke-width="1.5"/><circle class="anchor" r="5" style="display:none"/></svg>
+          <svg class="ov" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Floor plan: tap rooms to select them"><g class="fx"></g><g class="path"></g><g class="sels"></g><g class="robot"></g><rect class="zone" style="display:none"/><line class="stem" stroke="rgba(255,255,255,.95)" stroke-width="1.5"/><circle class="anchor" r="5" style="display:none"/></svg>
           <div class="lbls"></div>
           <div class="lg callout"><div class="ct"><b></b><small></small></div><button class="lg tint go" data-act="clean" data-pk="clean">Clean</button><button class="x" data-act="unsel" aria-label="Clear selection">${svg("close")}</button></div>
         </div>
         <div class="maptools">
           <button class="lg round rbtn" data-act="zone" aria-label="Zone clean: draw a rectangle on the plan" aria-pressed="false">${svg("zone")}</button>
           <button class="lg round rbtn" data-act="locate" data-pk="locate" aria-label="Locate robot">${svg("pin")}</button>
+          <button class="lg round rbtn" data-act="history" aria-label="Show the last clean's path" aria-pressed="false" style="display:none">${svg("clock")}</button>
           <button class="lg round rbtn" data-act="vol" aria-label="Robot volume" aria-expanded="false">${svg("vol")}</button>
         </div>
         <div class="lg volpop" role="dialog" aria-label="Robot volume"><span>Volume</span><input type="range" min="0" max="100" step="1" aria-label="Robot volume"><b></b></div>
@@ -1258,6 +1315,7 @@ class MovaGlassCard extends CardBase {
     this._maps = []; this._mapsKey = null; this._viewSel = null; this._seenActive = null; this._activeRest = null;
     this._plans = {}; this._loaded = null; this._lastPlan = null; this._loading = false; clearTimeout(this._planT);
     this._planKey = null; this._sel = []; this._zone = null;
+    clearTimeout(this._pathT); this._pathT = null; this._pollPath = false; this._track = null; this._pathMapId = null; this._resetPath();
     if (this._root) this._full();
     if (this._hass) this._maybeLoadPlan(); // reset above can be swallowed by the set-hass guard
   }
@@ -1293,7 +1351,7 @@ class MovaGlassCard extends CardBase {
     document.removeEventListener("visibilitychange", this._onVis);
     window.removeEventListener("resize", this._onWin);
     this._joyEnd(); this._stopVideo();
-    clearTimeout(this._pendT); clearTimeout(this._planT); clearTimeout(this._mapsT);
+    clearTimeout(this._pendT); clearTimeout(this._planT); clearTimeout(this._mapsT); clearTimeout(this._pathT); this._pollPath = false;
   }
 
   // ---------- helpers ----------
@@ -1422,6 +1480,7 @@ class MovaGlassCard extends CardBase {
     this._root = this.attachShadow({ mode: "open" });
     this._root.innerHTML = `<style>${STYLE}</style>${HTML}`;
     this._pend = {}; this._tab = "map"; this._ptab = "clean"; this._speed = "slow"; this._trail = [];
+    this._track = null; this._pollPath = false; this._pathMapId = null; this._resetPath();
     const scr = this.$(".screen");
     // lens refraction needs SVG references inside backdrop-filter: only Chromium has them
     if (window.CSS && CSS.supports("backdrop-filter", "url(#a) blur(1px)") && !/Apple/.test(navigator.vendor || "")) {
@@ -1722,6 +1781,7 @@ class MovaGlassCard extends CardBase {
       case "vol": { const p = this.$(".volpop"), open = !p.classList.contains("on"); p.classList.toggle("on", open); b.setAttribute("aria-expanded", open); this._update(true); break; }
       case "floor": this._pickFloor(b.dataset.id); break;
       case "zone": this._zoneMode(!this._zoning); break;
+      case "history": this._toggleHistory(); break;
       case "unsel": this._sel = []; this._zone = null; this._update(true); break;
       case "clean":
         if (!isViewingActive(this._activeId(), this._viewSel)) break; // room ids of another floor must not reach the robot
@@ -1809,9 +1869,16 @@ class MovaGlassCard extends CardBase {
     if (key !== this._planKey) { this._planKey = key; this._drawPlan(robotIn, stale); }
     // trail: positions this card has seen while open, cleared when a new task starts
     const cleaning = ["cleaning", "paused", "returning"].includes(ph.key);
-    if (cleaning && !this._wasCleaning) this._trail = [];
+    if (cleaning && !this._wasCleaning) { this._trail = []; this._resetPath(); this._track = null; } // a new clean: drop the old path/trail
     this._wasCleaning = cleaning;
     if (cleaning && live && mp.pos) { const l = this._trail[this._trail.length - 1]; if (!l || l[0] !== +mp.pos.x || l[1] !== +mp.pos.y) this._trail.push([+mp.pos.x, +mp.pos.y]); }
+    // path layer: reset when the viewed map id changes (floor switch or a new active map)
+    if (mp.mapId != null && String(mp.mapId) !== String(this._pathMapId)) { this._pathMapId = String(mp.mapId); this._resetPath(); this._track = null; }
+    // the history affordance: only on the active floor, and not during a live clean (the trail is live then)
+    const hist = this.$('[data-act="history"]'), canHist = live && this.online && !cleaning;
+    hist.style.display = canHist ? "" : "none"; hist.setAttribute("aria-pressed", this._track != null);
+    if (!canHist && this._track != null) { this._track = null; this._resetPath(); }
+    this._pathSync(cleaning && live && this.online); // poll the full path only while cleaning on the active floor
     this._overlay(ph, live ? mp : { ...mp, pos: null, done: [] }, docked); // another floor: no live position, no done rooms
     const f1 = this.$(".pfoot .f1"), f2 = this.$(".pfoot .f2");
     const rid = this.attr("room", "room_id");
@@ -1866,6 +1933,85 @@ class MovaGlassCard extends CardBase {
     this._labelsKey = null;
   }
   _P(poly) { return "M" + poly.map(([x, y]) => this._SP(x, y).map((v) => v.toFixed(1)).join(",")).join("L") + "Z"; }
+  // ---------- cleaning path layer ----------
+  _resetPath() { this._path = { id: null, k: 1, points: [], obstacles: [], since: 0 }; this._pathKey = null; this._pathGone = false; }
+  // Draw the swept path (white serpentine lines) + obstacle pins into the plan's mm space. Keyed on the
+  // data + transform so it rebuilds only when something changed. Never throws; hidden off the active floor.
+  _drawPath() {
+    const g = this.$(".ov .path"); if (!g) return;
+    const PS = this._PS;
+    if (!PS || this._live === false) { if (g.childNodes.length) g.innerHTML = ""; this._pathKey = null; return; }
+    const base = this._path && this._path.points && this._path.points.length ? this._path : null; // polled full path (or a loaded track)
+    const live = !this._track ? this.attr("map", "live_path") : null; // the camera's ~40 newest points, free each update
+    const liveSeg = live && Array.isArray(live.points) && live.points.length ? live : null;
+    if (!base && !liveSeg) { if (g.childNodes.length) g.innerHTML = ""; this._pathKey = null; return; }
+    const key = [PS, this._ROT, this._track, base ? base.id + ":" + base.points.length : "",
+      liveSeg ? liveSeg.id + ":" + (liveSeg.from || 0) + ":" + (liveSeg.n || 0) + ":" + liveSeg.points.length : ""].join();
+    if (key === this._pathKey) return;
+    this._pathKey = key;
+    const segs = [];
+    if (base) for (const s of segmentPath(base.points, base.k || 1)) segs.push(s);
+    if (liveSeg) for (const s of segmentPath(liveSeg.points, liveSeg.k || 1)) segs.push(s);
+    const total = segs.reduce((a, s) => a + s.pts.length, 0) || 1;
+    const dOf = (seg) => { const pts = total > PATH_DRAW_CAP ? decimate(seg.pts, Math.max(2, Math.round(seg.pts.length * PATH_DRAW_CAP / total))) : seg.pts;
+      return "M" + pts.map(([x, y]) => this._SP(x, y).map((v) => v.toFixed(1)).join(",")).join("L"); };
+    const dS = segs.filter((s) => s.kind !== "M").map(dOf).join(" "); // sweep / sweep+mop
+    const dM = segs.filter((s) => s.kind === "M").map(dOf).join(" "); // mop-only: a cooler tint
+    const w = Math.max(2.5, 200 * PS); // a faint swath behind the crisp line, roughly the robot's width
+    let html = "";
+    if (dS) html += `<path d="${dS}" fill="none" stroke="#fff" stroke-opacity=".12" stroke-width="${w.toFixed(1)}" stroke-linejoin="round" stroke-linecap="round"/><path d="${dS}" fill="none" stroke="#fff" stroke-opacity=".9" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/>`;
+    if (dM) html += `<path d="${dM}" fill="none" stroke="#bfe0ff" stroke-opacity=".5" stroke-width="${w.toFixed(1)}" stroke-linejoin="round" stroke-linecap="round"/><path d="${dM}" fill="none" stroke="#dff0ff" stroke-opacity=".9" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/>`;
+    const obs = (base && base.obstacles && base.obstacles.length ? base.obstacles : (liveSeg && liveSeg.obstacles) || []);
+    const ok = base ? base.k || 1 : liveSeg ? liveSeg.k || 1 : 1;
+    for (const o of Array.isArray(obs) ? obs : []) {
+      if (!Array.isArray(o) || o.length < 2) continue;
+      const [px, py] = this._SP(+o[0] * ok, +o[1] * ok); if (!Number.isFinite(px) || !Number.isFinite(py)) continue;
+      html += `<g transform="translate(${px.toFixed(1)},${py.toFixed(1)})"><circle r="4.5" fill="#FF9F0A" stroke="#fff" stroke-width="1.2"/><circle r="1.6" fill="#fff"/></g>`;
+    }
+    g.innerHTML = html;
+  }
+  // Keep the path poll running (or stopped) to match whether a live clean is on the active floor.
+  _pathSync(active) {
+    const want = !!active && !this._track && !this._pathGone; // the rest_command is absent: lean on live_path instead
+    if (want === this._pollPath) return; // the self-rescheduling tick already matches this state
+    this._pollPath = want;
+    if (want) this._pathTick(); else { clearTimeout(this._pathT); this._pathT = null; this._pathBusy = false; }
+  }
+  _pathTick() {
+    clearTimeout(this._pathT);
+    if (this._pathBusy) return; // a fetch is in flight; it reschedules itself
+    const soon = !(this._path && this._path.points && this._path.points.length); // fetch quickly the first time
+    this._pathT = setTimeout(async () => {
+      this._pathT = null;
+      if (!this._pollPath || !this._hass) return;
+      this._pathBusy = true;
+      try {
+        const st = this._path || {};
+        const r = await this._rest("mova_map_path", { since: st.since || 0, id: st.id != null ? st.id : "" });
+        if (r.missing) { this._pathGone = true; this._pollPath = false; } // service not installed: stop, use live_path
+        else if (r.ok && r.body && Array.isArray(r.body.points)) {
+          this._path = mergePath(this._path, r.body);
+          if (Array.isArray(r.body.tracks)) this._pathTracks = r.body.tracks;
+          this._pathKey = null; if (this._tab === "map") this._drawPath();
+        }
+      } finally { this._pathBusy = false; }
+      if (this._pollPath) this._pathTick();
+    }, soon ? 400 : PATH_POLL_MS);
+  }
+  // Toggle the last clean's path (from `tracks`). Minimal affordance: load the most recent past run, or clear.
+  async _toggleHistory() {
+    if (this._track != null) { this._track = null; this._resetPath(); this._update(true); return; }
+    this._trail = []; // the last clean's position dots would otherwise sit under the loaded track
+    let tracks = this._pathTracks;
+    if (!tracks || !tracks.length) { const r0 = await this._rest("mova_map_path", { since: 0, id: "" }); if (r0.ok && Array.isArray(r0.body.tracks)) tracks = this._pathTracks = r0.body.tracks; }
+    if (!tracks || !tracks.length) return; // nothing recorded, or the rest_command is not installed
+    const id = tracks[tracks.length - 1], r = await this._rest("mova_map_path", { track: id });
+    if (r.ok && r.body && Array.isArray(r.body.points)) {
+      this._track = id;
+      this._path = { id: r.body.id != null ? r.body.id : "track:" + id, k: Number.isFinite(+r.body.k) && +r.body.k ? +r.body.k : 1, points: r.body.points.slice(), obstacles: Array.isArray(r.body.obstacles) ? r.body.obstacles.slice() : [], since: 0 };
+      this._pathKey = null; this._update(true);
+    }
+  }
   _overlay(ph, mp, docked) {
     const M = this._M, PS = this._PS; if (!PS) return;
     const cur = this._live !== false && ["cleaning", "paused", "returning"].includes(ph.key) && this.ok("room") ? +this.attr("room", "room_id") : null;
@@ -1887,6 +2033,7 @@ class MovaGlassCard extends CardBase {
         <circle cx="${rx}" cy="${ry}" r="${Rr + 2}" fill="#fff" style="filter:drop-shadow(0 1px 3px rgba(0,0,0,.45))"/><circle cx="${rx}" cy="${ry}" r="${Rr - .5}" fill="#0A84FF"/>
         <path d="M${arc(Rr * .55, ang)}L${arc(Rr * .55, ang + 2.4)}L${arc(Rr * .55, ang - 2.4)}Z" fill="#fff"/>`;
     }
+    this._drawPath();
     this._drawZone();
     // labels: every room; the room the callout names keeps its name in the callout
     const named = !this._zone && this._sel.length === 1 ? this._sel[0] : null;
@@ -2203,4 +2350,4 @@ if (typeof customElements !== "undefined" && !customElements.get("mova-glass-car
   console.info(`%c MOVA-GLASS-CARD %c ${VERSION} `, "color:#fff;background:#0A84FF;font-weight:700", "color:#0A84FF;background:#fff");
 }
 
-export { planLoadDecision, choosePlan, resolveMapConfig, viewedMapId, isViewingActive, followSel, floorChips, resolveActive, mapsRetryDecision };
+export { planLoadDecision, choosePlan, resolveMapConfig, viewedMapId, isViewingActive, followSel, floorChips, resolveActive, mapsRetryDecision, segmentPath, mergePath, decimate };
