@@ -7,7 +7,7 @@ It reads the entities the add-on publishes (`<domain>.<entity_prefix>_<suffix>`)
 ## Install
 
 1. Copy this `card/` folder to `/config/www/mova-glass/`. The card loads `station.png` from the folder it is served from, so keep the two files together.
-2. Settings > Dashboards > three-dot menu > Resources > Add resource: URL `/local/mova-glass/mova-glass-card.js?v=0.1.32`, type JavaScript module. Change `?v=` when you update the file, so browsers fetch the new one.
+2. Settings > Dashboards > three-dot menu > Resources > Add resource: URL `/local/mova-glass/mova-glass-card.js?v=0.1.33`, type JavaScript module. Change `?v=` when you update the file, so browsers fetch the new one.
 3. Add a card with the YAML from `config.example.yaml`, then replace its `plan` with your own (below).
 
 The browser console shows `MOVA-GLASS-CARD` and its version when it loaded.
@@ -54,7 +54,7 @@ When the robot's map changes (another map id, or other rooms), the card shows "P
 
 With more than one saved map (and `rest_command.mova_map_active` installed) a floor chip appears at the top left of the plan. Tap a floor to view its saved plan; the green dot marks the floor the robot is on. On another floor the robot marker, live position, done rooms and the Clean/Zone/Locate buttons are off, because they only apply to the active map. When the robot's active map changes, the card goes back to following it.
 
-Room ids repeat across maps, so give each map its own overrides under `maps`, keyed by map id. `room_names`, `label_points`, `fixtures` and `hide_furniture` resolve per key: the map's entry if it has that key, else the flat key above (so an existing flat config keeps working for every map). An empty value in a map's entry (e.g. `room_names: {}`) opts that map out of the flat default.
+Room ids repeat across maps, so give each map its own overrides under `maps`, keyed by map id. `room_names`, `label_points`, `fixtures` and `hide_furniture` resolve per key: the map's entry if it has that key, else the flat key above (so an existing flat config keeps working for every map). To opt a map out of a flat default, give that specific key an explicit empty value (e.g. `room_names: {}`); a fully empty entry such as `"309": {}` does not opt out, it inherits every flat key. A newly saved map shows in the floor chip only after the next active-map change or a page reload.
 
     maps:
       "309":

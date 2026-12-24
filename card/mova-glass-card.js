@@ -1,5 +1,5 @@
 // mova-glass-card: Home Assistant card for the MOVA V50 Ultra (mova-local add-on). One file, no dependency.
-const VERSION = "0.1.32";
+const VERSION = "0.1.33";
 
 const STYLE = `
 :host{display:block;height:100%}
@@ -715,11 +715,20 @@ function followSel(prevActive, nextActive, selId) {
   return selId;
 }
 // Chips for mova_map_active's maps[]; null when there is nothing to choose (fewer than two maps).
+// The active map id as the chip sees it: the camera's id, else the map flagged `selected`; null when unknown.
+function resolveActive(maps, activeId) {
+  if (activeId != null) return String(activeId);
+  const s = Array.isArray(maps) ? maps.find((m) => m && m.map_id != null && m.selected) : null;
+  return s ? String(s.map_id) : null;
+}
+// Retry policy for a failed mova_map_active fetch: one backoff retry at a time, at most `max` per active-map id.
+const MAPS_RETRY_MS = 45000, MAPS_RETRY_MAX = 3;
+function mapsRetryDecision(attempts, max = MAPS_RETRY_MAX) { return attempts < max; }
 function floorChips(maps, activeId, viewedId) {
   if (!Array.isArray(maps)) return null;
   const list = maps.filter((m) => m && m.map_id != null);
   if (list.length < 2) return null;
-  const act = activeId != null ? String(activeId) : (list.find((m) => m.selected) || {}).map_id;
+  const act = resolveActive(list, activeId);
   return list.map((m, i) => ({ id: String(m.map_id), name: String(m.name || `Floor ${i + 1}`), active: String(m.map_id) === String(act), viewed: String(m.map_id) === String(viewedId != null ? viewedId : act) }));
 }
 
@@ -1245,6 +1254,7 @@ class MovaGlassCard extends CardBase {
     Object.keys(TANKS).forEach((k) => { if (k !== "mop_pad") this._e[k] = id("sensor", k); });
     CARE.forEach(([k]) => { this._e[k] = id("sensor", `${k}_left`); this._e[k + "_h"] = id("sensor", `${k}_time_left`); });
     this._M = buildModel(config); // static plan: the initial model + the fallback when auto-load is unavailable
+    clearTimeout(this._mapsT); this._mapsTry = 0; this._mapsTryFor = null;
     this._maps = []; this._mapsKey = null; this._viewSel = null; this._seenActive = null; this._activeRest = null;
     this._plans = {}; this._loaded = null; this._lastPlan = null; this._loading = false; clearTimeout(this._planT);
     this._planKey = null; this._sel = []; this._zone = null;
@@ -1268,7 +1278,10 @@ class MovaGlassCard extends CardBase {
     if (!this._root) this._build();
     this._ro = new ResizeObserver(() => { cancelAnimationFrame(this._raf); this._raf = requestAnimationFrame(() => this._full()); });
     this._ro.observe(this);
-    this._onVis = () => { if (document.hidden) { this._joyEnd(); this._stopVideo(); } };
+    this._onVis = () => {
+      if (document.hidden) { this._joyEnd(); this._stopVideo(); }
+      else if (document.visibilityState === "visible" && this._hass && this._cfg && !this._maps.length && this._mapsKey != null) { this._mapsKey = null; this._maybeLoadPlan(); } // maps never arrived: try again on return
+    };
     document.addEventListener("visibilitychange", this._onVis);
     this._onWin = () => this._full(); // iPhone toolbars show and hide without resizing the card's box
     window.addEventListener("resize", this._onWin);
@@ -1280,7 +1293,7 @@ class MovaGlassCard extends CardBase {
     document.removeEventListener("visibilitychange", this._onVis);
     window.removeEventListener("resize", this._onWin);
     this._joyEnd(); this._stopVideo();
-    clearTimeout(this._pendT); clearTimeout(this._planT);
+    clearTimeout(this._pendT); clearTimeout(this._planT); clearTimeout(this._mapsT);
   }
 
   // ---------- helpers ----------
@@ -1315,7 +1328,10 @@ class MovaGlassCard extends CardBase {
     const aid = this._activeId(), nsel = followSel(this._seenActive, aid, this._viewSel);
     if (aid != null) this._seenActive = aid;
     if (nsel !== this._viewSel) { this._viewSel = nsel; this._sel = []; this._zone = null; this._rebuildModel(); } // active map changed: follow the robot again
-    if (this._mapsKey !== String(mapId)) { this._mapsKey = String(mapId); this._loadMaps(); } // saved maps for the floor chip
+    if (this._mapsKey !== String(mapId)) {
+      if (this._mapsTryFor !== String(mapId)) { this._mapsTryFor = String(mapId); this._mapsTry = 0; clearTimeout(this._mapsT); } // new active map: fresh retry budget
+      this._mapsKey = String(mapId); this._loadMaps();
+    } // saved maps for the floor chip
     const dec = planLoadDecision({ mapId, updatedAt }, this._loaded);
     if (!dec.load) return;
     clearTimeout(this._planT); // debounce a burst of hass updates into one fetch
@@ -1326,19 +1342,28 @@ class MovaGlassCard extends CardBase {
   async _loadMaps() {
     if (!this._hass || !this._cfg) return;
     const r = await this._rest("mova_map_active", {});
-    if (!r.ok || !r.body) return;
+    if (!r.ok || !r.body) {
+      // add-on down (or no package): retry once after a backoff, a few times at most, never per hass update
+      if (mapsRetryDecision(this._mapsTry || 0)) {
+        this._mapsTry = (this._mapsTry || 0) + 1;
+        clearTimeout(this._mapsT);
+        this._mapsT = setTimeout(() => { this._mapsKey = null; this._maybeLoadPlan(); }, MAPS_RETRY_MS);
+      }
+      return;
+    }
+    this._mapsTry = 0;
     this._maps = Array.isArray(r.body.maps) ? r.body.maps : [];
     this._activeRest = r.body.selected != null ? r.body.selected : null;
     this._update(true);
   }
   // Tap on a floor chip: show that map's plan (the active map's chip returns to following the robot).
   _pickFloor(id) {
-    const aid = this._activeId();
+    const aid = resolveActive(this._maps, this._activeId()); // same resolution as the chips
     this._viewSel = String(id) === aid ? null : String(id);
     this._sel = []; this._zone = null; if (this._zoning) this._zoneMode(false);
     const v = viewedMapId(aid, this._viewSel);
     if (this._viewSel != null && !this._plans[v]) this._loadPlan(v, undefined, true);
-    else { this._rebuildModel(); this._planKey = null; this._update(true); }
+    else { this._rebuildModel(); this._update(true); }
   }
   _renderFloors() {
     const el = this.$(".floors"); if (!el) return;
@@ -1359,7 +1384,7 @@ class MovaGlassCard extends CardBase {
       if (vt !== this._viewReq) return;
       this._loading = false;
       const plan = r.ok && r.body && Array.isArray(r.body.rooms) && r.body.rooms.length ? r.body : null;
-      if (plan) { this._plans[reqId] = plan; if (plan.map_id != null) this._plans[String(plan.map_id)] = plan; }
+      if (plan) { if (plan.map_id == null) plan.map_id = reqId; this._plans[reqId] = plan; if (plan.map_id != null) this._plans[String(plan.map_id)] = plan; }
       else if (this._viewSel === reqId) this._viewSel = null; // could not load it: fall back to the active map
       this._rebuildModel(); this._planKey = null; this._update(true);
       return;
@@ -1761,6 +1786,7 @@ class MovaGlassCard extends CardBase {
     const M = this._M, setup = this.$(".setup");
     setup.style.display = M ? "none" : "flex";
     this.$(".planwrap").style.display = M ? "" : "none";
+    this.$(".planwrap").style.opacity = this._loading && !isViewingActive(this._activeId(), this._viewSel) ? "0.15" : ""; // loading another floor: don't show the active plan meanwhile
     if (!M) { setup.innerHTML = "<div><b>Waiting for the map plan.</b><br>The card auto-loads the active map's plan via the rest_command package; a static <b>plan:</b> in the card config is only a fallback.</div>"; this.$(".pfoot .f1").textContent = ""; this.$(".pfoot .f2").textContent = ""; return; }
     const mp = this._mapAttrs();
     const live = this._live = isViewingActive(this._activeId(), this._viewSel); // false: showing another saved floor
@@ -2177,4 +2203,4 @@ if (typeof customElements !== "undefined" && !customElements.get("mova-glass-car
   console.info(`%c MOVA-GLASS-CARD %c ${VERSION} `, "color:#fff;background:#0A84FF;font-weight:700", "color:#0A84FF;background:#fff");
 }
 
-export { planLoadDecision, choosePlan, resolveMapConfig, viewedMapId, isViewingActive, followSel, floorChips };
+export { planLoadDecision, choosePlan, resolveMapConfig, viewedMapId, isViewingActive, followSel, floorChips, resolveActive, mapsRetryDecision };

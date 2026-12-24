@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { planLoadDecision, choosePlan, resolveMapConfig, viewedMapId, isViewingActive, followSel, floorChips } from './mova-glass-card.js';
+import { planLoadDecision, choosePlan, resolveMapConfig, viewedMapId, isViewingActive, followSel, floorChips, resolveActive, mapsRetryDecision } from './mova-glass-card.js';
 
 // ---------- planLoadDecision: when to (re)fetch a plan ----------
 
@@ -137,4 +137,18 @@ test('old flat config still works; no config -> empty defaults', () => {
   assert.deepEqual(resolveMapConfig(flat, 123), { ...flat });
   assert.deepEqual(resolveMapConfig({}, null), { room_names: {}, label_points: {}, fixtures: [], hide_furniture: [] });
   assert.deepEqual(resolveMapConfig(undefined, 1).room_names, {});
+});
+
+test('resolveActive: camera id wins, else the selected flag, else null', () => {
+  const maps = [{ map_id: 1 }, { map_id: 2, selected: true }];
+  assert.equal(resolveActive(maps, 1), '1');
+  assert.equal(resolveActive(maps, null), '2');
+  assert.equal(resolveActive([{ map_id: 1 }], null), null);
+  assert.equal(resolveActive(undefined, null), null);
+});
+
+test('mapsRetryDecision caps retries', () => {
+  assert.equal(mapsRetryDecision(0), true);
+  assert.equal(mapsRetryDecision(2), true);
+  assert.equal(mapsRetryDecision(3), false);
 });
