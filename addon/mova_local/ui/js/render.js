@@ -188,8 +188,15 @@ export function renderStaged(svg, items, t) {
   let g = svg.querySelector('g.ov-staged');
   if (!g) g = group(svg, 'ov-staged');
   g.replaceChildren();
+  // carpets/furniture staged for removal: dim the committed shape (class is re-derived on every call)
+  svg.querySelectorAll('[data-carpet].is-removed, [data-furniture].is-removed').forEach((n) => n.classList.remove('is-removed'));
   for (const e of items || []) {
-    const b = boxOf(e && e.payload && e.payload.item && e.payload.item.box);
+    if (e && e.payload && e.payload.op === 'remove' && (e.kind === 'carpet' || e.kind === 'furniture')) {
+      const n = svg.querySelector('[data-' + e.kind + '="' + e.payload.id + '"]');
+      if (n) n.classList.add('is-removed');
+      continue;
+    }
+    const b = boxOf(e && e.payload && ((e.payload.item && e.payload.item.box) || e.payload.box));
     if (!b) continue;
     const shape = (LISTS[e.kind] && LISTS[e.kind][1]) || 'box';
     if (shape === 'line') drawLine(g, t, b, 'ov-pending-shape ov-pending-line', { staged: e.id });

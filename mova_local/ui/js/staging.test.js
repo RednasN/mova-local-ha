@@ -120,3 +120,25 @@ test('items() lists removals and remove(rm:...) restores', () => {
   assert.equal(s.isBaselineRemoved('no_go', 0), false);
   assert.deepEqual(s.buildBody('no_go').no_go, [[1, 1, 1, 1]]);
 });
+
+test('furniture body: add/move/remove with read rows', () => {
+  const s = createStaging({ map_id: 7, furniture: [{ id: 0, raw: [0, 1] }, { id: 1, raw: [1, 2] }] });
+  s.add({ id: 'a', kind: 'furniture', payload: { op: 'add', item: { type: 3, x: 10, y: 20 } }, label: 'M' });
+  s.add({ id: 'm', kind: 'furniture', payload: { op: 'move', item: { id: 1, x: 5, y: 6 } }, label: 'M' });
+  s.add({ id: 'r', kind: 'furniture', payload: { op: 'remove', id: 0 }, label: 'M' });
+  assert.deepEqual(s.buildBody('furniture'), { map_id: 7, add: [{ type: 3, x: 10, y: 20 }],
+    move: [{ id: 1, x: 5, y: 6 }], remove: [0], read: [[0, 1], [1, 2]] });
+  assert.equal(s.buildEdits().length, 1);
+});
+test('furniture add only sends no read', () => {
+  const s = createStaging({ map_id: 7, furniture: [{ id: 0, raw: [0, 1] }] });
+  s.add({ id: 'a', kind: 'furniture', payload: { op: 'add', item: { type: 3, x: 1, y: 2 } }, label: 'M' });
+  assert.equal('read' in s.buildBody('furniture'), false);
+});
+test('carpet body ignores payload.box', () => {
+  const s = createStaging({ map_id: 7 });
+  const item = { shape: 'rect', coords: [0, 0, 5, 5], type: 6, tassels: [0, 0, 0, 0], tassel_length: 0 };
+  s.add({ id: 'c', kind: 'carpet', payload: { op: 'add', item, box: [0, 0, 5, 5] }, label: 'T' });
+  s.add({ id: 'd', kind: 'carpet', payload: { op: 'remove', id: 3 }, label: 'T' });
+  assert.deepEqual(s.buildBody('carpet'), { map_id: 7, add: [item], remove: [3] });
+});

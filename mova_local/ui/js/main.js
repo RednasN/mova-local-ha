@@ -71,7 +71,12 @@ async function boot() {
   // installTools reads the transform through this proxy so it follows refreshes after apply.
   const coords = { mmToPx: (p) => t.mmToPx(p), pxToMm: (p) => t.pxToMm(p) };
 
-  function drawRail() { panels.renderToolRail(railEl, { onPick: (k) => { tool = k; drawRail(); drawDestructive(); }, active: tool }); }
+  const itemOpts = { carpet: { shape: 'rect', type: 6, tassels: [0, 0, 0, 0], tassel_length: 0 }, furnType: 1 };
+  function drawOpts() { panels.renderItemOpts(document.getElementById('item-opts'), tool, itemOpts, () => {}); }
+  function drawRail() {
+    panels.renderToolRail(railEl, { onPick: (k) => { tool = k; drawRail(); drawDestructive(); }, active: tool });
+    drawOpts();
+  }
   function drawStaged() { renderStaged(overlay, staging.items(), t); }
   function refresh() { drawStaging(); drawStaged(); }
   function drawStaging() {
@@ -175,6 +180,23 @@ async function boot() {
   }
   overlay.addEventListener('click', (ev) => {
     if (tool === 'erase') {
+      // Carpets / furniture: toggle a staged removal (id 'cr-<id>' / 'fr-<id>'; a staged move of that item is dropped).
+      const ci = ev.target && ev.target.closest ? ev.target.closest('[data-carpet],[data-furniture]') : null;
+      if (ci) {
+        const isCarpet = ci.hasAttribute('data-carpet');
+        const id = Number(ci.getAttribute(isCarpet ? 'data-carpet' : 'data-furniture'));
+        const row = isCarpet ? null : (map.furniture || []).find((f) => f.id === id);
+        if (!isCarpet && (!row || !row.name || row.edit_type === 3)) { setStatus('Dit meubel kan hier niet bewerkt worden.', true); return; }
+        const sid = (isCarpet ? 'cr-' : 'fr-') + id;
+        if (staging.items().some((e) => e.id === sid)) staging.remove(sid);
+        else {
+          if (!isCarpet) staging.remove('fm-' + id);
+          staging.add({ id: sid, kind: isCarpet ? 'carpet' : 'furniture', payload: { op: 'remove', id },
+            label: isCarpet ? 'Tapijt ' + id + ' verwijderen' : 'Meubel ' + (row.name || id) + ' verwijderen' });
+        }
+        refresh();
+        return;
+      }
       // Committed list markers carry data-kind + data-index (carpets/furniture use other attrs: out of scope).
       const m = ev.target && ev.target.closest ? ev.target.closest('[data-kind][data-index]') : null;
       if (!m) return;
@@ -397,7 +419,8 @@ async function boot() {
   }
 
   installTools(overlay, {
-    coords, staging: { add: (e) => staging.add(e) }, onChange: refresh, getTool: () => tool,
+    coords, staging: { add: (e) => staging.add(e), remove: (id) => staging.remove(id), items: () => staging.items() },
+    onChange: refresh, getTool: () => tool, getOpts: () => itemOpts, getFurniture: () => map.furniture,
     onSplit: (box) => {
       if (busy) return;
       form.splitLine = box; tool = 'select'; drawRail(); drawDestructive();

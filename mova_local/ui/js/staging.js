@@ -60,6 +60,14 @@ export function createStaging(baseline) {
       const remove_ = edits.filter((e) => e.kind === 'carpet' && e.payload?.op === 'remove').map((e) => e.payload?.id);
       return { map_id, add: add_, remove: remove_ };
     }
+    if (kind === 'furniture') {
+      const of = (op) => edits.filter((e) => e.kind === 'furniture' && e.payload?.op === op);
+      const body = { map_id, add: of('add').map((e) => e.payload.item), move: of('move').map((e) => e.payload.item),
+        remove: of('remove').map((e) => e.payload.id) };
+      // move/remove ids index funiture_info: the backend wants the rows as read (409 when they changed since)
+      if (body.move.length || body.remove.length) body.read = (baseline.furniture || []).map((f) => f.raw);
+      return body;
+    }
     const key = LIST_KEY[kind];
     if (key) {
       // full list = baseline minus removed, plus staged additions; each item -> its int array
@@ -85,7 +93,7 @@ export function createStaging(baseline) {
     for (const k of Object.keys(removed)) if (removed[k] && removed[k].size && LIST_KEY[k]) emitList(k);
     for (const e of edits) {
       const k = e.kind;
-      if (LIST_KEY[k] || k === 'carpet') {
+      if (LIST_KEY[k] || k === 'carpet' || k === 'furniture') {
         emitList(k);
       } else if (k === 'room_order') {
         if (!listDone.has(k)) {

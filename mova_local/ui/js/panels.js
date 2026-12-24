@@ -1,10 +1,12 @@
 // panels.js — DOM panels: tool rail, staging list, status. Text via textContent only.
+import { CARPET_SHAPES, CARPET_TYPES, TASSEL_LENGTHS, FURNITURE } from './catalog.js?v=2';
 const GROUPS = [
   ['Markeren', [
     ['select', 'Selecteren'], ['no_go', 'No-go'], ['no_mop', 'No-mop'],
     ['walls', 'Virtuele muur'], ['passable', 'Drempel door'], ['impassable', 'Drempel dicht'],
     ['ramps', 'Oprit'], ['curtains', 'Gordijn'], ['low_lying', 'Laag gebied'],
   ]],
+  ['Inrichting', [['carpet', 'Tapijt'], ['furniture', 'Meubel']]],
   ['Verwijderen', [['erase', 'Gum']]],
 ];
 
@@ -19,6 +21,8 @@ const ICONS = {
   ramps: [['path', { d: 'M2 13h12V4z' }]],
   curtains: [['path', { d: 'M1.5 8q1.6-3 3.2 0t3.2 0 3.2 0 3.2 0' }]],
   low_lying: [['rect', { x: 2.5, y: 2.5, width: 11, height: 11, rx: 1 }], ['path', { d: 'M5.5 6.5L8 9.5l2.5-3' }]],
+  carpet: [['rect', { x: 2.5, y: 4, width: 11, height: 8, rx: 1 }], ['path', { d: 'M2.5 12v2M6 12v2M10 12v2M13.5 12v2' }]],
+  furniture: [['rect', { x: 2.5, y: 6.5, width: 11, height: 5, rx: 1 }], ['path', { d: 'M4 11.5v2.5M12 11.5v2.5M4 6.5V4h8v2.5' }]],
   erase: [['path', { d: 'M9.5 2.5l4 4-6 6h-3.2L2.5 10.7a1 1 0 0 1 0-1.4z' }], ['path', { d: 'M5 6l5 5M7 13.5h7' }]],
 };
 
@@ -47,6 +51,38 @@ function h(tag, cls, text) {
   if (cls) n.className = cls;
   if (text !== undefined) n.textContent = text;
   return n;
+}
+
+// Options of the carpet / furniture tools; o = { carpet: {shape, type, tassels[4], tassel_length}, furnType }.
+export function renderItemOpts(el, tool, o, onChange) {
+  el.replaceChildren();
+  const pick = (label, list, value, set) => {
+    const row = h('label', 'ctrl'); row.appendChild(h('span', 'note', label));
+    const sel = h('select'); sel.setAttribute('aria-label', label);
+    for (const [v, name] of list) { const op = h('option', '', name); op.value = String(v); sel.appendChild(op); }
+    sel.value = String(value);
+    sel.addEventListener('change', () => { set(sel.value); onChange(); });
+    row.appendChild(sel); el.appendChild(row);
+  };
+  if (tool === 'carpet') {
+    const c = o.carpet;
+    pick('Vorm', CARPET_SHAPES, c.shape, (v) => { c.shape = v; });
+    pick('Type', CARPET_TYPES, c.type, (v) => { c.type = Number(v); });
+    pick('Kwastjes: lengte', TASSEL_LENGTHS, c.tassel_length, (v) => { c.tassel_length = Number(v); });
+    const row = h('div', 'ctrl'); row.appendChild(h('span', 'note', 'Kwastjes aan zijde'));
+    ['1', '2', '3', '4'].forEach((n, i) => {
+      const l = h('label', 'note'); const cb = h('input'); cb.type = 'checkbox'; cb.checked = !!c.tassels[i];
+      cb.addEventListener('change', () => { c.tassels[i] = cb.checked ? 1 : 0; });
+      l.append(cb, ' ' + n); row.appendChild(l);
+    });
+    el.appendChild(row);
+    el.appendChild(h('p', 'note', 'Sleep een vak op de kaart. Verwijderen: gebruik de gum op een tapijt.'));
+  } else if (tool === 'furniture') {
+    pick('Meubel', FURNITURE.map(([t, n, w, d]) => [t, n + ' (' + w + ' x ' + d + ' mm)']), o.furnType, (v) => { o.furnType = Number(v); });
+    el.appendChild(h('p', 'note', 'Klik op de kaart om te plaatsen; sleep een bestaand meubel om het te verplaatsen. Verwijderen: gum.'));
+  } else {
+    el.appendChild(h('p', 'note', 'Kies Tapijt of Meubel om opties te zien.'));
+  }
 }
 
 export function renderToolRail(el, { onPick, active }) {
