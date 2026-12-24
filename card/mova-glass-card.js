@@ -1,5 +1,5 @@
 // mova-glass-card: Home Assistant card for the MOVA V50 Ultra (mova-local add-on). One file, no dependency.
-const VERSION = "0.1.30";
+const VERSION = "0.1.31";
 
 const STYLE = `
 :host{display:block;height:100%}
@@ -666,6 +666,26 @@ function buildModel(cfg) {
   return { map_id: p.map_id, rooms, doors: p.doors || [], furniture, charger: p.charger || null, minX, maxX, minY, maxY, HW: maxX - minX, HH: maxY - minY };
 }
 
+// ---------- auto-loaded plan: pure decision helpers (unit-tested in mova-glass-card.test.js) ----------
+// Should the card (re)fetch a plan? `active` is {mapId, updatedAt} read from the camera attributes;
+// `loaded` is {mapId, updatedAt} the card last fetched (or tried to), or null. Returns {load, mapId}.
+function planLoadDecision(active, loaded) {
+  const id = active && active.mapId != null ? String(active.mapId) : null;
+  if (id == null) return { load: !loaded, mapId: null }; // no active id known: load the selected map once
+  if (!loaded) return { load: true, mapId: id };          // nothing loaded yet
+  if (String(loaded.mapId) !== id) return { load: true, mapId: id }; // active floor changed
+  const au = active.updatedAt, lu = loaded.updatedAt;      // same floor: refetch if the geometry changed
+  if (au != null && String(au) !== String(lu)) return { load: true, mapId: id };
+  return { load: false, mapId: id };
+}
+
+// The fallback chain for the active plan: cached plan for the active map -> last good fetch -> static config plan.
+function choosePlan(cache, activeMapId, lastPlan, staticPlan) {
+  if (activeMapId != null && cache && cache[String(activeMapId)]) return cache[String(activeMapId)];
+  if (lastPlan) return lastPlan;
+  return staticPlan || null;
+}
+
 // ---------- plan drawing (the mockup's lit model), parametrized by the model ----------
 function wood(c, R, x0, y0, x1, y1, dir, K, D) {
   c.save();
@@ -1162,7 +1182,9 @@ const HTML = `
 </div>
 </div>`;
 
-class MovaGlassCard extends HTMLElement {
+// a non-DOM base when imported under Node (so the pure helpers above can be unit-tested); HTMLElement in the browser
+const CardBase = typeof HTMLElement !== "undefined" ? HTMLElement : class {};
+class MovaGlassCard extends CardBase {
   static getStubConfig() { return { entity_prefix: "mova_v50", camera_entity: "camera.mova_v50_realtime", theme: "auto" }; }
   getCardSize() { return 12; }
   getGridOptions() { return { columns: "full", rows: 12 }; }
@@ -1184,7 +1206,8 @@ class MovaGlassCard extends HTMLElement {
     };
     Object.keys(TANKS).forEach((k) => { if (k !== "mop_pad") this._e[k] = id("sensor", k); });
     CARE.forEach(([k]) => { this._e[k] = id("sensor", `${k}_left`); this._e[k + "_h"] = id("sensor", `${k}_time_left`); });
-    this._M = buildModel(config);
+    this._M = buildModel(config); // static plan: the initial model + the fallback when auto-load is unavailable
+    this._plans = {}; this._loaded = null; this._lastPlan = null; this._loading = false; clearTimeout(this._planT);
     this._planKey = null; this._sel = []; this._zone = null;
     if (this._root) this._full();
   }
@@ -1196,6 +1219,7 @@ class MovaGlassCard extends HTMLElement {
     const dark = !!(h && h.themes && h.themes.darkMode);
     if (this._used && used.every((s, i) => s === this._used[i]) && dark === this._dark) return; // nothing this card shows changed
     this._used = used; this._dark = dark;
+    this._maybeLoadPlan();
     this._update();
   }
   get hass() { return this._hass; }
@@ -1215,7 +1239,7 @@ class MovaGlassCard extends HTMLElement {
     document.removeEventListener("visibilitychange", this._onVis);
     window.removeEventListener("resize", this._onWin);
     this._joyEnd(); this._stopVideo();
-    clearTimeout(this._pendT);
+    clearTimeout(this._pendT); clearTimeout(this._planT);
   }
 
   // ---------- helpers ----------
@@ -1240,6 +1264,42 @@ class MovaGlassCard extends HTMLElement {
     const keys = Object.keys(this._pend); if (!keys.length || document.hidden) return;
     const next = Math.min(...keys.map((k) => this._pend[k].t)) - Date.now();
     this._pendT = setTimeout(() => { const now = Date.now(); Object.keys(this._pend).forEach((k) => { if (this._pend[k].t <= now) delete this._pend[k]; }); this._update(); this._schedulePend(); }, Math.max(50, next));
+  }
+
+  // ---------- auto-loaded plan (follows the active map through rest_command.mova_map_plan) ----------
+  // The active map + its geometry version come free on the camera.<prefix>_map attributes map_id / updated_at.
+  _maybeLoadPlan() {
+    if (!this._hass || !this._cfg) return;
+    const mapId = this.attr("map", "map_id"), updatedAt = this.attr("map", "updated_at");
+    const dec = planLoadDecision({ mapId, updatedAt }, this._loaded);
+    if (!dec.load) return;
+    clearTimeout(this._planT); // debounce a burst of hass updates into one fetch
+    this._planT = setTimeout(() => this._loadPlan(dec.mapId, updatedAt), 400);
+  }
+  // Fetch one map's plan, cache it per map_id, and rebuild the model. Never throws; on failure keeps the last good plan.
+  async _loadPlan(mapId, updatedAt) {
+    if (!this._hass || !this._cfg) return;
+    const reqId = mapId == null ? null : String(mapId);
+    this._loaded = { mapId: reqId, updatedAt }; // optimistic: a duplicate burst for the same map won't refetch
+    this._loading = true; this._update();        // banner becomes a transient loading state
+    const r = await this._rest("mova_map_plan", mapId == null ? {} : { map_id: mapId });
+    this._loading = false;
+    const plan = r.ok && r.body && Array.isArray(r.body.rooms) && r.body.rooms.length ? r.body : null;
+    if (plan) {
+      const pid = plan.map_id != null ? String(plan.map_id) : reqId;
+      if (pid != null) this._plans[pid] = plan;
+      this._lastPlan = plan;
+      this._loaded = { mapId: pid != null ? pid : reqId, updatedAt };
+    } // else: leave _loaded as the attempted key so a down add-on isn't polled repeatedly for the same map
+    this._rebuildModel();
+    this._update(true);
+  }
+  _activePlan() { return choosePlan(this._plans, this.attr("map", "map_id"), this._lastPlan, this._cfg && this._cfg.plan); }
+  _rebuildModel() {
+    const plan = this._activePlan();
+    if (!plan) return;                     // nothing to build: keep the setup screen / last model
+    const M = buildModel({ ...this._cfg, plan }); // carry room_names / label_points / fixtures / hide_furniture overrides
+    if (M) { this._M = M; this._planKey = null; } // force a redraw; a bad plan leaves the last good model untouched
   }
 
   _build() {
@@ -1612,8 +1672,12 @@ class MovaGlassCard extends HTMLElement {
     const mp = this._mapAttrs();
     // staleness: a known map id or room list that differs from the plan's. Unknown is not stale
     const roomIds = mp.rooms && typeof mp.rooms === "object" ? Object.keys(mp.rooms).map(String).sort().join() : null;
-    const stale = (mp.mapId != null && String(mp.mapId) !== String(M.map_id)) || (roomIds != null && roomIds !== M.rooms.map((r) => String(r.id)).sort().join());
-    this.$(".banner").classList.toggle("on", stale);
+    const mism = (mp.mapId != null && String(mp.mapId) !== String(M.map_id)) || (roomIds != null && roomIds !== M.rooms.map((r) => String(r.id)).sort().join());
+    const loading = !!this._loading;
+    const stale = mism || loading; // the plan needs space for the banner while either shows
+    const bn = this.$(".banner"), want = loading ? "up" : mism ? "stale" : "";
+    bn.classList.toggle("on", loading || mism);
+    if (bn.dataset.s !== want) { bn.dataset.s = want; if (want) bn.innerHTML = loading ? "Updating map…" : 'Plan out of date<span class="more">: export it again</span>'; }
     this.$('[data-act="vol"]').disabled = !this.online;
     this.$('[data-act="locate"]').disabled = !this.online;
     this.$('[data-act="zone"]').disabled = !this.online;
@@ -2009,9 +2073,11 @@ class MovaGlassCard extends HTMLElement {
   }
 }
 
-if (!customElements.get("mova-glass-card")) {
+if (typeof customElements !== "undefined" && !customElements.get("mova-glass-card")) {
   customElements.define("mova-glass-card", MovaGlassCard);
   window.customCards = window.customCards || [];
   window.customCards.push({ type: "mova-glass-card", name: "MOVA glass card", description: "MOVA V50 Ultra: the station, the plan, drive and care, from the mova-local add-on.", preview: false });
   console.info(`%c MOVA-GLASS-CARD %c ${VERSION} `, "color:#fff;background:#0A84FF;font-weight:700", "color:#0A84FF;background:#fff");
 }
+
+export { planLoadDecision, choosePlan };
