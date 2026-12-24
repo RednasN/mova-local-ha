@@ -6,6 +6,7 @@ import { createStaging } from './staging.js?v=2';
 import { runQueue } from './queue.js?v=2';
 import { installTools } from './tools.js?v=2';
 import * as panels from './panels.js?v=2';
+import { snapWall } from './snap.js?v=2';
 
 const api = createApi(window.fetch.bind(window));
 
@@ -124,6 +125,7 @@ async function boot() {
       panels.renderStatus(statusEl, { phase: 'error', index: 0, total: 1, error: e });
     } finally {
       busy = false; refresh();
+      wallStaged.clear(); drawWalls();
       typeStaged = false;
       drawRoomPanel(); drawActiveMap();
       if (selectedRoom != null) {
@@ -209,6 +211,91 @@ async function boot() {
       },
     });
   }
+
+  // --- map-level: backup, multi-floor, walls ---
+  const errMsg = (e) => (e && e.message ? e.message : String(e));
+  const setStatus = (text, bad) => {
+    statusEl.replaceChildren();
+    const p = document.createElement('p'); p.className = 'note'; p.textContent = text;
+    if (bad) p.style.color = 'var(--crit)';
+    statusEl.appendChild(p);
+  };
+  let vault = { entries: null, error: null };
+  let floor = { state: null, error: null };
+  async function drawBackup() {
+    try { vault = { entries: (await api.getVault()).entries || [], error: null }; }
+    catch (e) { vault = { entries: null, error: errMsg(e) }; }
+    panels.renderBackup(document.getElementById('backup-box'), {
+      ...vault, busy,
+      onBackup: async () => {
+        setStatus('Backup maken\u2026');
+        try { await api.send({ kind: 'backup', body: { map_id: map.map_id } }); setStatus('Backup gemaakt.'); }
+        catch (e) { setStatus('Backup mislukt: ' + errMsg(e), true); }
+        drawBackup();
+      },
+    });
+  }
+  async function drawFloor() {
+    try { floor = { state: await api.getMultiFloor(), error: null }; }
+    catch (e) { floor = { state: null, error: errMsg(e) }; }
+    panels.renderMultiFloor(document.getElementById('floor-box'), {
+      ...floor, busy,
+      onToggle: async (on) => {
+        try {
+          await api.send({ kind: 'multi_floor', body: { on } });
+          setStatus('Meerdere verdiepingen ' + (on ? 'aan.' : 'uit.'));
+        } catch (e) { setStatus('Meerdere verdiepingen mislukt: ' + errMsg(e), true); }
+        drawFloor();
+      },
+    });
+  }
+  // Walls: key "<roomId>:<index>"; the backend wants the wall's stored coords (Segment.orig) and the
+  // new position on its axis (x for a vertical wall, y for a horizontal one), in 10 cm steps.
+  let wallSel = null;
+  const wallStaged = new Map(); // key -> staged position (mm)
+  function wallList() {
+    const out = [];
+    for (const r of (map.floor_plan && map.floor_plan.rooms) || []) {
+      const room = (map.rooms || []).find((x) => x.id === r.id);
+      (r.walls || []).forEach((w, i) => {
+        const o = w.orig || [];
+        const vertical = o[0] === o[2];
+        const ok = o.length === 4 && (vertical || o[1] === o[3]) && (w.x0 === w.x1) === vertical
+          && !(w.x0 === w.x1 && w.y0 === w.y1);
+        const key = r.id + ':' + i;
+        out.push({ key, roomId: r.id, orig: o, vertical, ok,
+          label: 'Kamer ' + ((room && room.name) || r.id) + ' \u2014 muur ' + (i + 1),
+          position: wallStaged.has(key) ? wallStaged.get(key) : (vertical ? w.x0 : w.y0),
+          staged: wallStaged.has(key) });
+      });
+    }
+    return out;
+  }
+  function stageWall(opt) {
+    const w = wallList().find((x) => x.key === wallSel);
+    if (!w || !w.ok) return;
+    const pos = opt.delta !== undefined ? w.position + opt.delta : snapWall(w.position, opt.position - w.position);
+    if (!Number.isInteger(pos) || pos === w.position) return;
+    const id = 'wall-' + w.key;
+    if (staging.items().some((e) => e.id === id)) staging.remove(id);
+    staging.add({ id, kind: 'wall_move', payload: { room: w.roomId, wall: w.orig, position: pos },
+      label: w.label + ': ' + (w.vertical ? 'x' : 'y') + ' \u2192 ' + pos + ' mm' });
+    wallStaged.set(w.key, pos);
+    refresh(); drawWalls();
+  }
+  function drawWalls() {
+    panels.renderWalls(document.getElementById('wall-box'), {
+      walls: wallList(), selKey: wallSel,
+      onSelect: (k) => { wallSel = k; drawWalls(); },
+      onMove: stageWall,
+      onReset: () => {
+        staging.items().filter((e) => e.kind === 'wall_reset').forEach((e) => staging.remove(e.id));
+        staging.add({ id: 'wall-reset', kind: 'wall_reset', payload: {}, label: 'Muren resetten' });
+        refresh();
+      },
+    });
+  }
+  drawBackup(); drawFloor(); drawWalls();
 
   installTools(overlay, {
     coords, staging: { add: (e) => staging.add(e) }, onChange: refresh, getTool: () => tool,

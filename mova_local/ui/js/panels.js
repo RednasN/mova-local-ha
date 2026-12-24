@@ -275,3 +275,85 @@ export function renderActiveMap(el, maps, { onSelect, onRename }) {
     el.appendChild(row);
   }
 }
+
+// --- map-level: backup + vault list, multi-floor, walls ---
+export function renderBackup(el, { entries, error, busy = false, onBackup }) {
+  el.replaceChildren();
+  el.appendChild(h('div', 'sub-h', 'Backup'));
+  const row = h('div', 'ctrl');
+  const b = h('button', 'go', 'Backup maken');
+  b.type = 'button'; b.disabled = busy;
+  b.addEventListener('click', () => onBackup());
+  row.appendChild(b);
+  el.appendChild(row);
+  if (error) { el.appendChild(h('p', 'note', 'Backuplijst niet beschikbaar: ' + error)); return; }
+  if (!entries || !entries.length) { el.appendChild(h('p', 'note', 'Nog geen backups.')); return; }
+  for (const e of entries.slice(0, 10)) {
+    const r = h('div', 'ctrl');
+    r.appendChild(h('span', 'k', (e.time || e.name || '?') + ' \u00b7 kaart ' + e.map_id + ' \u00b7 ' + (e.kind || '')));
+    if (e.kept) r.appendChild(h('span', 'pill active', 'bewaard'));
+    el.appendChild(r);
+  }
+  if (entries.length > 10) el.appendChild(h('p', 'note', '+ ' + (entries.length - 10) + ' oudere'));
+}
+
+export function renderMultiFloor(el, { state, error, busy = false, onToggle }) {
+  el.replaceChildren();
+  el.appendChild(h('div', 'sub-h', 'Meerdere verdiepingen'));
+  if (error) { el.appendChild(h('p', 'note', 'Status onbekend: ' + error)); return; }
+  const on = state ? state.on : null;
+  const row = h('div', 'ctrl');
+  row.appendChild(h('span', 'pill ' + (on ? 'active' : 'inactive'),
+    on === null || on === undefined ? 'onbekend' : (on ? 'aan' : 'uit')));
+  const b = h('button', 'undo', on ? 'Uitzetten' : 'Aanzetten');
+  b.type = 'button'; b.disabled = busy || on === null || on === undefined;
+  b.addEventListener('click', () => onToggle(!on));
+  row.appendChild(b);
+  el.appendChild(row);
+  const n = state ? state.maps : null;
+  el.appendChild(h('p', 'note', (n != null ? n + ' opgeslagen kaart(en). ' : '')
+    + 'Uitzetten kan alleen als er precies een kaart is opgeslagen.'));
+}
+
+// walls: [{ key, label, vertical, position, ok }]; selKey = selected wall key; pending = staged position or null
+export function renderWalls(el, { walls, selKey, onSelect, onMove, onReset }) {
+  el.replaceChildren();
+  el.appendChild(h('div', 'sub-h', 'Muren'));
+  if (!walls || !walls.length) { el.appendChild(h('p', 'note', 'Geen plattegrond met muren beschikbaar.')); return; }
+  const sel = h('select');
+  sel.setAttribute('aria-label', 'Muur');
+  const none = h('option', '', '\u2014 kies een muur \u2014'); none.value = '';
+  sel.appendChild(none);
+  for (const w of walls) { const o = h('option', '', w.label); o.value = w.key; sel.appendChild(o); }
+  sel.value = selKey || '';
+  sel.addEventListener('change', () => onSelect(sel.value || null));
+  const r0 = h('div', 'ctrl'); r0.appendChild(sel); el.appendChild(r0);
+  const w = walls.find((x) => x.key === selKey);
+  if (w) {
+    el.appendChild(h('p', 'note', (w.vertical ? 'Verticale muur, x' : 'Horizontale muur, y') + ' = ' + w.position
+      + ' mm' + (w.staged ? ' (gepland)' : '')));
+    if (!w.ok) {
+      el.appendChild(h('p', 'note', 'Alleen rechte horizontale of verticale muren kunnen verschuiven.'));
+    } else {
+      const r1 = h('div', 'ctrl');
+      const minus = h('button', 'undo', '\u221210 cm'); minus.type = 'button';
+      minus.addEventListener('click', () => onMove({ delta: -100 }));
+      const plus = h('button', 'undo', '+10 cm'); plus.type = 'button';
+      plus.addEventListener('click', () => onMove({ delta: 100 }));
+      r1.append(minus, plus);
+      el.appendChild(r1);
+      const r2 = h('div', 'ctrl');
+      const inp = h('input'); inp.type = 'number'; inp.step = '100'; inp.value = String(w.position);
+      inp.setAttribute('aria-label', 'Positie in mm');
+      const set = h('button', 'go', 'Zet positie'); set.type = 'button';
+      set.addEventListener('click', () => { const v = Number(inp.value); if (Number.isFinite(v)) onMove({ position: v }); });
+      r2.append(inp, set);
+      el.appendChild(r2);
+    }
+  }
+  const r3 = h('div', 'ctrl');
+  const reset = h('button', 'undo', 'Muren resetten'); reset.type = 'button';
+  reset.addEventListener('click', () => onReset());
+  r3.appendChild(reset);
+  el.appendChild(r3);
+}

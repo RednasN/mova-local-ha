@@ -32,6 +32,8 @@ export function createApi(fetchImpl, base = '') {
   }
   const getMap = () => call('GET', 'api/map');
   const getRooms = () => call('GET', 'api/rooms');
+  const getVault = () => call('GET', 'api/mapvault');
+  const getMultiFloor = () => call('GET', 'api/mapedit/multi_floor');
   const requestMap = () => call('POST', 'api/map/request', {});
   const undo = () => call('POST', 'api/mapedit/undo', {});
   async function send(edit) {
@@ -39,5 +41,5 @@ export function createApi(fetchImpl, base = '') {
     if (!path) throw new ApiError(0, 'unknown edit kind ' + edit.kind);
     return call('POST', path, edit.body);
   }
-  return { getMap, getRooms, requestMap, undo, send };
+  return { getMap, getRooms, getVault, getMultiFloor, requestMap, undo, send };
 }

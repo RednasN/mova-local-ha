@@ -75,3 +75,12 @@ test('getRooms GETs api/rooms', async () => {
   const api = createApi(fakeFetch({ 'GET api/rooms': { status: 200, body: { map: true, rooms: [{ id: 1, suction: 2 }] } } }));
   assert.equal((await api.getRooms()).rooms[0].suction, 2);
 });
+
+test('getVault and getMultiFloor GET their routes', async () => {
+  const api = createApi(fakeFetch({
+    'GET api/mapvault': { status: 200, body: { entries: [{ map_id: 1, name: 'x', kind: 'list' }] } },
+    'GET api/mapedit/multi_floor': { status: 200, body: { on: true, maps: 2 } },
+  }));
+  assert.equal((await api.getVault()).entries[0].map_id, 1);
+  assert.deepEqual(await api.getMultiFloor(), { on: true, maps: 2 });
+});
