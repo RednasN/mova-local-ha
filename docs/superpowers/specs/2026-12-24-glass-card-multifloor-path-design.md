@@ -50,6 +50,7 @@ Add-on (fork)                         Home Assistant             Card (mova-glas
 **Add-on (Python):**
 - `mova_local/plan.py` — the `export()` logic from `card/export_plan.py`, reusing `mapdata.from_frame` + `mapimg.build` for any saved-map entry. `card/export_plan.py` becomes a thin CLI wrapper.
 - `GET /api/map/plan?map_id=N` (peer `ha`) — the plan for one saved map (default: the selected map); `GET /api/map/plans` — `{selected, plans:{id:plan}}`. Cached on the `/9` stat key like `_map`.
+- `GET /api/map/active` (peer `ha`) — a **lightweight** endpoint the card polls to know the active map and the floor list without pulling a whole plan: `{selected: <map_id>, name, updated_at, maps:[{map_id, name, selected}]}`. The card reads this (or the `camera.<P>_map` `map_id`/`updated_at` attributes, which HA pushes for free) to build the floor chip and to decide when to re-fetch `/api/map/plan?map_id`.
 - Path, from PR #60 (after R1): `GET /api/map/path` (cursor + `?track=<n>` for a past clean) and the `live_path` camera attribute, plus the `tr` decoder in `forward.py`/`mapdata`. Also `blocked`/`carpet` fields PR #60 adds to `/api/map`.
 
 **Home Assistant:**
