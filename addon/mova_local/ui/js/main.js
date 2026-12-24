@@ -79,16 +79,35 @@ async function boot() {
     });
   }
 
+  // After an edit is sent, the robot re-uploads its saved map a moment later. Poll api/map
+  // until the edit-relevant fields change (or a 2-minute cap), so we never reload a stale map.
+  async function waitForMapChange(sig0, total) {
+    const deadline = Date.now() + 120000;
+    let last = null, attempt = 0;
+    for (;;) {
+      const m = await api.getMap().catch(() => null);
+      if (m && m.map !== false) {
+        last = m;
+        if (mapSig(m) !== sig0) return m;
+      }
+      if (Date.now() >= deadline) return last;
+      attempt += 1;
+      panels.renderStatus(statusEl, { phase: 'waiting', index: 0, total, attempt });
+      await new Promise((r) => setTimeout(r, 2500));
+    }
+  }
+
   async function apply() {
     const items = staging.items();
     if (!items.length || busy) return;
     busy = true; drawStaging();
+    const sig0 = mapSig(map);
     try {
       const kinds = [...new Set(items.map((e) => e.kind))];
       const edits = kinds.map((kind) => ({ kind, body: staging.buildBody(kind) }));
       const res = await runQueue(edits, { api, report: (s) => panels.renderStatus(statusEl, s) });
       if (res.done) {
-        const m = await api.getMap();
+        const m = await waitForMapChange(sig0, edits.length);
         if (m && m.map !== false) {
           map = m; t = makeTransform(m);
           renderMap(overlay, m, t);
@@ -96,6 +115,7 @@ async function boot() {
         } else {
           staging = createStaging(map);
         }
+        panels.renderStatus(statusEl, { phase: 'done', index: edits.length, total: edits.length });
       }
       // on failure the staged edits are kept so the user can retry; the status panel shows the error
     } catch (e) {
@@ -110,6 +130,13 @@ async function boot() {
   });
   drawRail();
   refresh();
+}
+
+// a signature of the edit-relevant parts of a map; changes when an applied edit lands in /9.
+// Excludes robot/live position, which change on their own and would be false positives.
+function mapSig(m) {
+  if (!m) return '';
+  return JSON.stringify([m.lists, m.rooms, m.walls, m.no_go, m.no_mop, m.floor_plan, m.carpets, m.furniture]);
 }
 
 function escapeHtml(s) {
