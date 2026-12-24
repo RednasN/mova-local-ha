@@ -17,7 +17,9 @@
 - **Build model:** the source of truth is `mova_local/` at the repo root. `addon/mova_local/` is a generated copy that Home Assistant actually builds from. Edit files under `mova_local/`, then run `tools/release.sh` from the repo root to regenerate `addon/mova_local/`, and commit **both** trees. `tests/test_addon_packaging.py` fails while they differ. Never edit `addon/mova_local/` by hand. (verified from add-on description on the live system)
 - **Deploy/runtime (additive, non-destructive):** run the fork as a **local** add-on in `/addons/mova_local` (slug becomes `local_mova_local`), **alongside** the store-installed `8b8803c5_mova_local`, which stays installed and is never modified. Both bind the robot MQTT broker on port 19973, so they cannot run at once — **stop the store add-on before starting the fork, and switch back by stopping the fork and starting the store add-on** (one step, reversible). `boot: manual` — start by hand. The fork has its own `/data`; set its options to match the store add-on (`broker_port: 19973`, device, etc.); robot maps are re-pulled via `/9`; copy the store add-on's vault backups into the fork's `/data` only if the user wants them. Robot-side state is never touched.
 - Staging list is the source of truth; zones/thresholds/curtains/low-lying/furniture are sent as **full lists**; carpets are add/remove by id. (spec §4)
-- On HTTP 409 "waiting…" the queue waits for a `live_frame_id` change (≤120 s) and retries the same edit; any other 4xx stops the queue and shows the failed edit. (spec §4, §6)
+- On HTTP 409 "waiting for the robot to upload the edited map; try again in a moment" the queue does a **time-bounded retry**: sleep a few seconds and re-send the same edit, repeating until it succeeds or a 120 s cap is reached. (The backend gate clears when the robot re-uploads `/9` or after 120 s; `api/map` exposes no `/9` version, so the frontend cannot watch `live_frame_id` for this — it retries on a timer. Corrected from the Task-1 contract capture.) Any other 4xx stops the queue and shows the failed edit. (spec §4, §6)
+- No-map state (#12) is detected from `GET api/map` returning `map: false` with a `reason` (HTTP 200), **not** a 409. (Task-1 contract capture.)
+- `api/map` returns `left, top, grid, height, scale` (not `calibration_points`); the mm↔pixel transform is derived from those. The map image is `GET api/map/image?map=<map_id>&v=<ts>` (no URL field in the JSON). (Task-1 contract capture.)
 - Only the **selected** map is editable; editing another map first POSTs `api/mapedit/select` then reloads. (spec §7)
 - There is **no** "draw a new room from scratch"; add a room by splitting, remove by merging. (spec §5)
 
@@ -29,10 +31,10 @@ New frontend (replaces the three existing files), all under `mova_local/ui/`:
 
 - `map.html` — page skeleton: tool rail, map stage, right panel (active map, room detail, staging). Loads the ES modules.
 - `map.css` — styling + theme tokens.
-- `js/coords.js` — affine transform between robot millimetres and overlay pixels, built from the camera's `calibration_points`. Pure.
+- `js/coords.js` — affine transform between robot millimetres and overlay pixels, built from the map's `left, top, grid, height, scale` (same formula as backend `mapimg.calibration`). Pure.
 - `js/snap.js` — wall-drag snapping (10 cm steps, ≤5 m clamp) and rectangle/line helpers. Pure.
 - `js/staging.js` — staging list reducer: add/remove/undo (pop), and `buildBody(kind, list)` producing full-list request bodies. Pure.
-- `js/queue.js` — sequential apply engine driving `api.js`, with 409→wait-for-`live_frame_id`→retry and stop-on-other-4xx. Pure logic over injected `api` + `clock`/`sleep`.
+- `js/queue.js` — sequential apply engine driving `api.js`, with 409→sleep→retry (time-bounded, 120 s cap) and stop-on-other-4xx. Pure logic over injected `api` + `sleep`.
 - `js/api.js` — the only endpoint client: one function per route, returns parsed JSON or throws a typed `ApiError{status, message}`.
 - `js/render.js` — draws the saved-map `<img>` + SVG overlay (rooms, zones, walls, carpets, furniture, pending shapes) using `coords`.
 - `js/tools.js` — active-tool state machine; pointer drag on the overlay → staged shapes via `staging`.
@@ -153,9 +155,9 @@ git commit -m "docs: resolve R1 layout detection on real map"
 - Test: `mova_local/ui/js/coords.test.js`
 
 **Interfaces:**
-- Consumes: the camera `calibration_points` from `api/map`: an array of `{vacuum:{x,y}, map:{x,y}}` (robot mm ↔ map-image px), documented at least 3 points `(0,0),(1000,0),(0,1000)` mm.
+- Consumes: the map fields `{ left, top, grid, height, scale }` from `GET api/map`. (There is **no** `calibration_points` in `api/map` — Task-1 contract capture. The transform uses the same formula the backend's `mapimg.calibration` uses.)
 - Produces:
-  - `makeTransform(calibrationPoints) -> { mmToPx({x,y}) -> {x,y}, pxToMm({x,y}) -> {x,y} }` — affine, derived by solving the 2×3 affine from 3 non-collinear calibration points.
+  - `makeTransform({left, top, grid, height, scale}) -> { mmToPx({x,y}) -> {x,y}, pxToMm({x,y}) -> {x,y} }` — direct affine from the formula `px.x = (vx-left)/grid*scale`, `px.y = (top+height*grid-vy)/grid*scale` (image flipped vertically), kept float (not int-truncated) for smooth drawing.
 
 - [ ] **Step 1: Write the failing test**
 
@@ -165,24 +167,29 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { makeTransform } from './coords.js';
 
-const cal = [
-  { vacuum: { x: 0,    y: 0    }, map: { x: 100, y: 300 } },
-  { vacuum: { x: 1000, y: 0    }, map: { x: 200, y: 300 } }, // +1000mm x -> +100px x
-  { vacuum: { x: 0,    y: 1000 }, map: { x: 100, y: 200 } }, // +1000mm y -> -100px y (image flipped)
-];
+// backend formula: px.x = (vx-left)/grid*scale ; px.y = (top + height*grid - vy)/grid*scale
+const map = { left: -2000, top: -2000, grid: 50, height: 80, scale: 4 };
+const topEdge = -2000 + 80 * 50; // top + height*grid
 
-test('mmToPx maps calibration points', () => {
-  const t = makeTransform(cal);
-  assert.deepEqual(t.mmToPx({ x: 0, y: 0 }), { x: 100, y: 300 });
-  assert.deepEqual(t.mmToPx({ x: 1000, y: 0 }), { x: 200, y: 300 });
-  assert.deepEqual(t.mmToPx({ x: 0, y: 1000 }), { x: 100, y: 200 });
+test('mmToPx matches the backend calibration formula', () => {
+  const t = makeTransform(map);
+  // vx=left, vy=topEdge -> (0,0)
+  assert.deepEqual(t.mmToPx({ x: -2000, y: topEdge }), { x: 0, y: 0 });
+  // +grid mm in x -> +scale px
+  assert.deepEqual(t.mmToPx({ x: -2000 + 50, y: topEdge }), { x: 4, y: 0 });
+  // -grid mm in y -> +scale px (image flipped vertically)
+  assert.deepEqual(t.mmToPx({ x: -2000, y: topEdge - 50 }), { x: 0, y: 4 });
 });
 
 test('pxToMm is the inverse of mmToPx', () => {
-  const t = makeTransform(cal);
-  const mm = { x: 3420, y: 1980 };
+  const t = makeTransform(map);
+  const mm = { x: 123, y: 456 };
   const back = t.pxToMm(t.mmToPx(mm));
-  assert.ok(Math.abs(back.x - mm.x) < 1e-6 && Math.abs(back.y - mm.y) < 1e-6);
+  assert.ok(Math.abs(back.x - mm.x) < 1e-9 && Math.abs(back.y - mm.y) < 1e-9);
+});
+
+test('throws on a missing field', () => {
+  assert.throws(() => makeTransform({ left: 0, top: 0, grid: 50, height: 80 })); // no scale
 });
 ```
 
@@ -195,50 +202,24 @@ Expected: FAIL ("makeTransform is not a function" / module not found).
 
 ```js
 // coords.js
-// Affine transform between robot millimetres and map-image pixels,
-// solved from three non-collinear calibration points (api/map calibration_points).
-export function makeTransform(cal) {
-  if (!Array.isArray(cal) || cal.length < 3) {
-    throw new Error('need at least 3 calibration points');
+// mm <-> map-image pixel transform, same formula as backend mapimg.calibration:
+//   px.x = (vx - left) / grid * scale
+//   px.y = (top + height*grid - vy) / grid * scale   (image flipped vertically)
+// api/map provides { left, top, grid, height, scale }. Kept float for smooth drawing.
+export function makeTransform(map) {
+  const { left, top, grid, height, scale } = map || {};
+  for (const [k, v] of Object.entries({ left, top, grid, height, scale })) {
+    if (typeof v !== 'number' || !Number.isFinite(v)) {
+      throw new Error('coords: missing or invalid map field: ' + k);
+    }
   }
-  const [p0, p1, p2] = cal;
-  // Solve mm -> px as px = A*mm + b using the 3 pairs.
-  const vx0 = p0.vacuum, vx1 = p1.vacuum, vx2 = p2.vacuum;
-  const mx0 = p0.map,    mx1 = p1.map,    mx2 = p2.map;
-  const dvx1 = vx1.x - vx0.x, dvy1 = vx1.y - vx0.y;
-  const dvx2 = vx2.x - vx0.x, dvy2 = vx2.y - vx0.y;
-  const det = dvx1 * dvy2 - dvx2 * dvy1;
-  if (Math.abs(det) < 1e-9) throw new Error('calibration points are collinear');
-  function solve(dm1, dm2) {
-    // find (a,b) with a*dv1 + b*dv2 = (dm1,dm2) componentwise via Cramer
-    const a = (dm1 * dvy2 - dm2 * dvx2) / det;
-    const b = (dvx1 * dm2 - dvy1 * dm1) / det;
-    return [a, b];
-  }
-  const [ax1, ax2] = solve(mx1.x - mx0.x, mx2.x - mx0.x); // px.x coefficients
-  const [ay1, ay2] = solve(mx1.y - mx0.y, mx2.y - mx0.y); // px.y coefficients
+  if (grid <= 0 || scale <= 0) throw new Error('coords: grid and scale must be positive');
+  const topEdge = top + height * grid;
   function mmToPx(mm) {
-    const d1 = mm.x - vx0.x, d2 = mm.y - vx0.y;
-    // express (d1,d2) in the (dv1,dv2) basis
-    const s = (d1 * dvy2 - d2 * dvx2) / det;
-    const t = (dvx1 * d2 - dvy1 * d1) / det;
-    return {
-      x: mx0.x + s * (mx1.x - mx0.x) + t * (mx2.x - mx0.x),
-      y: mx0.y + s * (mx1.y - mx0.y) + t * (mx2.y - mx0.y),
-    };
+    return { x: (mm.x - left) / grid * scale, y: (topEdge - mm.y) / grid * scale };
   }
-  // invert: px -> mm by solving the same affine backwards
   function pxToMm(px) {
-    const d1 = px.x - mx0.x, d2 = px.y - mx0.y;
-    const e1 = mx1.x - mx0.x, f1 = mx2.x - mx0.x;
-    const e2 = mx1.y - mx0.y, f2 = mx2.y - mx0.y;
-    const pdet = e1 * f2 - f1 * e2;
-    const s = (d1 * f2 - d2 * f1) / pdet;
-    const t = (e1 * d2 - e2 * d1) / pdet;
-    return {
-      x: vx0.x + s * (vx1.x - vx0.x) + t * (vx2.x - vx0.x),
-      y: vx0.y + s * (vx1.y - vx0.y) + t * (vx2.y - vx0.y),
-    };
+    return { x: left + px.x * grid / scale, y: topEdge - px.y * grid / scale };
   }
   return { mmToPx, pxToMm };
 }
@@ -441,25 +422,31 @@ import { runQueue } from './queue.js';
 
 class ApiError extends Error { constructor(s, m){ super(m); this.status = s; } }
 
-test('retries once after 409 then succeeds', async () => {
+const noSleep = async () => {};
+
+test('retries after 409 then succeeds', async () => {
   let calls = 0;
-  const api = {
-    async send() { calls++; if (calls === 1) throw new ApiError(409, 'waiting'); },
-    async waitForFrame() { return true; },
-  };
+  const api = { async send() { calls++; if (calls === 1) throw new ApiError(409, 'waiting'); } };
   const phases = [];
-  const r = await runQueue([{ kind: 'no_go' }], { api, report: (s) => phases.push(s.phase) });
+  const r = await runQueue([{ kind: 'no_go' }], { api, sleep: noSleep, report: (s) => phases.push(s.phase) });
   assert.equal(r.done, true);
   assert.equal(calls, 2);
   assert.ok(phases.includes('waiting'));
 });
 
+test('gives up after the retry cap on persistent 409', async () => {
+  let calls = 0;
+  const api = { async send() { calls++; throw new ApiError(409, 'waiting'); } };
+  const r = await runQueue([{ kind: 'no_go' }], { api, sleep: noSleep, timeoutMs: 12000, retryDelayMs: 4000 });
+  assert.equal(r.done, false);
+  assert.equal(r.failedIndex, 0);
+  assert.equal(r.error.status, 409);
+  assert.equal(calls, 4); // 1 initial + maxRetries(=12000/4000=3)
+});
+
 test('stops on non-409 error', async () => {
-  const api = {
-    async send() { throw new ApiError(400, 'bad'); },
-    async waitForFrame() { return true; },
-  };
-  const r = await runQueue([{ kind: 'no_go' }, { kind: 'walls' }], { api, report: () => {} });
+  const api = { async send() { throw new ApiError(400, 'bad'); } };
+  const r = await runQueue([{ kind: 'no_go' }, { kind: 'walls' }], { api, sleep: noSleep, report: () => {} });
   assert.equal(r.done, false);
   assert.equal(r.failedIndex, 0);
   assert.equal(r.error.status, 400);
@@ -471,25 +458,33 @@ test('stops on non-409 error', async () => {
 - [ ] **Step 3: Write minimal implementation**
 
 ```js
-// queue.js
-export async function runQueue(edits, { api, report, timeoutMs = 120000 }) {
+// queue.js — sequential apply with a time-bounded 409 retry.
+// The backend returns 409 "waiting for the robot to upload the edited map"
+// while the /9 freshness gate is closed (it clears on re-upload or after 120 s).
+// api/map exposes no /9 version, so we retry on a timer, not on live_frame_id.
+export async function runQueue(edits, {
+  api,
+  report = () => {},
+  sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
+  timeoutMs = 120000,
+  retryDelayMs = 4000,
+}) {
+  const maxRetries = Math.max(1, Math.floor(timeoutMs / retryDelayMs));
   for (let index = 0; index < edits.length; index++) {
     const edit = edits[index];
-    report({ index, total: edits.length, phase: 'sending', edit });
-    try {
-      await api.send(edit);
-    } catch (err) {
-      if (err && err.status === 409) {
-        report({ index, total: edits.length, phase: 'waiting', edit });
-        await api.waitForFrame(edit.prevFrameId, timeoutMs);
-        try {
-          await api.send(edit); // retry once after the robot uploaded /9
-        } catch (err2) {
-          report({ index, total: edits.length, phase: 'error', edit });
-          return { done: false, failedIndex: index, error: err2 };
+    let attempt = 0;
+    for (;;) {
+      report({ index, total: edits.length, phase: attempt === 0 ? 'sending' : 'waiting', edit, attempt });
+      try {
+        await api.send(edit);
+        break; // success -> next edit
+      } catch (err) {
+        if (err && err.status === 409 && attempt < maxRetries) {
+          attempt++;
+          await sleep(retryDelayMs);
+          continue; // retry the same edit
         }
-      } else {
-        report({ index, total: edits.length, phase: 'error', edit });
+        report({ index, total: edits.length, phase: 'error', edit, error: err });
         return { done: false, failedIndex: index, error: err };
       }
     }
@@ -519,10 +514,12 @@ git commit -m "feat(editor): apply queue with 409 wait-and-retry and tests"
 - Test: `mova_local/ui/js/api.test.js`
 
 **Interfaces:**
-- Consumes: `mova-endpoints.md` (Task 1) for exact routes/bodies; an injected `fetch` for tests.
+- Consumes: `docs/superpowers/reference/mova-endpoints.md` (Task 1, committed) for exact routes/bodies; an injected `fetch` for tests.
 - Produces:
   - `class ApiError extends Error { status; message }`.
-  - `createApi(fetchImpl, base='') -> api` with: `getMap()`, `requestMap()`, `waitForFrame(prev, timeoutMs)`, `undo()`, and `send(edit)` dispatching each `edit.kind` to its route (using `staging.buildBody` output where the edit carries a prebuilt body, else `{map_id, ...payload}`).
+  - `createApi(fetchImpl, base='') -> api` with: `getMap()` (returns the raw body; callers detect #12 by `body.map === false` with its `reason`, HTTP 200), `requestMap()` (POST `api/map/request`, used by the destructive `freshFrame` path), `undo()`, and `send(edit)` dispatching `edit.kind` to its route and posting `edit.body`.
+  - **No `waitForFrame`** — the queue retries on a timer (Task 6), and `api/map` has no `/9`/`live_frame_id` signal to wait on.
+  - `ROUTE` must map **every** Phase-1 `edit.kind` to its path, taken from `mova-endpoints.md`: the ones below plus `carpet_cleanset`→`api/mapedit/carpets/cleanset`, `x_delete`→`api/mapedit/x/delete`, `x_temp`→`api/mapedit/x/temp`, `x_mapping`→`api/mapedit/x/mapping`, `x_restore`→`api/mapedit/x/restore`, `select`→`api/mapedit/select`, `map_rename`→`api/mapedit/map/rename`, `map_rotate`→`api/mapedit/map/rotate`, `backup`→`api/mapvault/backup`, `multi_floor`→`api/mapedit/x/multi_floor`.
 
 - [ ] **Step 1: Write the failing test**
 
@@ -593,23 +590,16 @@ export function createApi(fetchImpl, base = '') {
   const getMap = () => call('GET', 'api/map');
   const requestMap = () => call('POST', 'api/map/request', {});
   const undo = () => call('POST', 'api/mapedit/undo', {});
-  async function waitForFrame(prev, timeoutMs) {
-    const deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, 1000));
-      const m = await getMap();
-      if (m && m.live_frame_id != null && m.live_frame_id !== prev) return true;
-    }
-    return false;
-  }
   function send(edit) {
     const path = ROUTE[edit.kind];
     if (!path) throw new ApiError(0, 'unknown edit kind ' + edit.kind);
     return call('POST', path, edit.body);
   }
-  return { getMap, requestMap, undo, waitForFrame, send };
+  return { getMap, requestMap, undo, send };
 }
 ```
+
+Extend `ROUTE` with the remaining Phase-1 kinds listed in Interfaces above (carpet_cleanset, x_delete, x_temp, x_mapping, x_restore, select, map_rename, map_rotate, backup, multi_floor), each path verified against `docs/superpowers/reference/mova-endpoints.md`.
 
 - [ ] **Step 4: Run to verify it passes** → PASS.
 
@@ -633,9 +623,9 @@ git commit -m "feat(editor): api client with typed errors and route map"
 - Reference: the approved mockup (tool rail, map stage, right panel, theme tokens).
 
 **Interfaces:**
-- Consumes: `api.getMap()` result (`calibration_points`, `rooms`, zones/walls/carpets/furniture lists, map image ref), `coords.makeTransform`.
+- Consumes: `api.getMap()` result (`left, top, grid, height, scale`, `map_id`, `rooms`, zones/walls/carpets/furniture lists — **no** `calibration_points`), and `coords.makeTransform(map)`. The map image is loaded from `api/map/image?map=<map_id>&v=<ts>` (cache-bust `v`); there is no image URL field in the JSON.
 - Produces:
-  - `renderMap(container, map, transform)` — draws the saved-map `<img>` and an SVG overlay of rooms, zones, walls, carpets, furniture.
+  - `renderMap(container, map, transform)` — sets `<img>` src to the `api/map/image` URL and draws an SVG overlay of rooms, zones, walls, carpets, furniture.
   - `renderPending(overlay, stagedShape, transform)` — draws a pending (amber) shape while drawing.
 
 - [ ] **Step 1: Build the page skeleton**
@@ -776,14 +766,14 @@ const overlay = document.getElementById('overlay');
 
 async function boot() {
   const map = await api.getMap();
-  if (!map || map.no_map) { panels.renderBlocked(document.body); return; } // #12
-  const t = makeTransform(map.calibration_points);
+  if (!map || map.map === false) { panels.renderBlocked(document.body, map && map.reason); return; } // #12: no /9 yet (HTTP 200, map:false)
+  const t = makeTransform(map); // from { left, top, grid, height, scale }
   const staging = createStaging(map);
   renderMap(overlay, map, t);
   const tools = installTools(overlay, { coords: t, staging, onChange: () => refresh(map, t, staging) });
   // wire tool rail buttons -> tools.setTool; wire Apply -> apply()
   async function apply() {
-    const edits = buildEdits(staging); // kind -> {kind, body: staging.buildBody(kind), prevFrameId: map.live_frame_id}
+    const edits = buildEdits(staging); // kind -> { kind, body: staging.buildBody(kind) }
     const res = await runQueue(edits, { api, report: (s) => panels.renderStatus(document.getElementById('status'), s) });
     if (res.done) { location.reload(); }
     else { panels.renderError(document.getElementById('status'), res); }
