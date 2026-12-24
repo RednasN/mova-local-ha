@@ -62,7 +62,7 @@ async function boot() {
   const statusEl = document.getElementById('status');
 
   let staging = createStaging(map);
-  let tool = 'no_go';
+  let tool = 'select';
   let busy = false;
   // installTools reads the transform through this proxy so it follows refreshes after apply.
   const coords = { mmToPx: (p) => t.mmToPx(p), pxToMm: (p) => t.pxToMm(p) };
