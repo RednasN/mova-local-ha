@@ -169,9 +169,12 @@ class MapPage:
             plans = {}
             saved = self._selected()[0]
             for m in saved["maps"] if saved else ():
-                doc = plan.map_doc(m["frame"]) if m["frame"] is not None and m["map_id"] is not None else None
-                if doc is not None and doc.get("floor_plan") is not None:
-                    plans[m["map_id"]] = plan.build(doc, {"rooms": []})
+                try:
+                    doc = plan.map_doc(m["frame"]) if m["frame"] is not None and m["map_id"] is not None else None
+                    if doc is not None and doc.get("floor_plan") is not None:
+                        plans[m["map_id"]] = plan.build(doc, {"rooms": []})
+                except Exception:  # one corrupt saved map must not 500 /plan and /plans for every map
+                    continue
             self._plan_cache = key, plans
         return self._plan_cache[1]
 

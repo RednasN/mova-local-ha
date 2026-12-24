@@ -20,19 +20,17 @@ Optional parts of the Drive tab:
 
 ## Floor plan
 
-The card draws a saved snapshot of the robot's map. Export it once from two of the add-on's routes, `GET /api/map` and `GET /api/rooms`, on its web port 8099. They answer only loopback, Home Assistant and the ingress proxy. The add-on uses the host network, so run this in a shell on that host's network:
+The card draws the robot's floor plan. **By default it loads the active map's plan automatically** through the `rest_command.mova_map_plan` package ([docs/ha/mova_map_plan.yaml](../docs/ha/mova_map_plan.yaml)) — no manual export, and it follows the active map across floors and re-draws when you edit the map. Install that package (and restart or reload Home Assistant) and the card fills in on its own.
+
+A static `plan:` in the card config is only an **override/fallback**, for setups without the package or for pinning a specific snapshot. When both are available the auto-loaded plan wins. To build a static `plan:` by hand, run on the add-on host's network:
 
     curl -s http://127.0.0.1:8099/api/map > api_map.json
     curl -s http://127.0.0.1:8099/api/rooms > api_rooms.json
     python3 card/export_plan.py api_map.json api_rooms.json > plan.json
 
-With the Docker image, run the two `curl` lines on the Docker host, or through the SSH tunnel in [docs/DOCKER.md](../docs/DOCKER.md).
+With the Docker image, run the two `curl` lines on the Docker host, or through the SSH tunnel in [docs/DOCKER.md](../docs/DOCKER.md). Paste the one line of `plan.json` as the `plan:` value. The export needs a saved map with walls (`floor_plan` in `/api/map`); if `/api/map` answers `"map": false` or has no `floor_plan`, the script stops with an error. `python3 card/export_plan.py --self-check` tests the script.
 
-Paste the one line of `plan.json` as the `plan:` value. The export needs a saved map with walls (`floor_plan` in `/api/map`). If `/api/map` answers `"map": false` or has no `floor_plan`, the script stops with an error.
-
-When the robot's map changes (another map id, or other rooms), the card shows "Plan out of date". Export again.
-
-`python3 card/export_plan.py --self-check` tests the script.
+With auto-load installed, a map change is picked up on its own; the brief "Plan out of date" / "Updating map…" notice clears once the new plan arrives.
 
 ## Config
 
@@ -41,7 +39,7 @@ When the robot's map changes (another map id, or other rooms), the card shows "P
 | `entity_prefix` | `mova_v50` | entities are `<domain>.<prefix>_<suffix>` |
 | `entities` | | override single entities: `{battery_level: sensor.x}` (key = suffix, `""` for the vacuum) |
 | `camera_entity` | `camera.<prefix>_realtime` | live video on the Drive tab |
-| `plan` | required | output of `export_plan.py` |
+| `plan` | optional | static fallback/override; auto-loaded from the active map by default (output of `export_plan.py`) |
 | `maps` | | per-map overrides, keyed by map id (below) |
 | `room_names` | | `{"7": "Kitchen"}`: replaces the name of room 7 |
 | `label_points` | | `{"9": [x, y]}` in map mm: where a room's label and callout sit |

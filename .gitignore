@@ -5,3 +5,6 @@ __pycache__/
 /data/
 /docker/data/
 /docker/ssl/
+
+# Subagent-driven-development scratch (briefs, reports, ledger, diffs)
+.superpowers/
