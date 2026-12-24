@@ -134,3 +134,11 @@ body { background: var(--bg); color: var(--ink); font-family: var(--font-body); 
 .ov-pending-shape { fill: var(--pending); fill-opacity: 0.18; stroke: var(--pending); stroke-width: 3; stroke-dasharray: 6 4; pointer-events: none; }
 .ov-pending-line { fill: none; stroke-linecap: round; }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+
+/* destructive panel */
+.dx-card { border-color: var(--crit); }
+.dx-card .card-h { color: var(--crit); }
+.dx-sec { display: flex; flex-direction: column; gap: 6px; border-top: 1px solid var(--line); padding-top: 8px; margin-top: 6px; }
+.dx-warn { margin: 0; font-size: 0.73rem; color: var(--crit); }
+.dx-check { font-size: 0.78rem; display: inline-flex; align-items: center; gap: 4px; }
+.dx-confirm { font: inherit; font-size: 0.82rem; background: var(--panel-2); color: var(--ink); border: 1px solid var(--crit); border-radius: 7px; padding: 5px 8px; min-width: 0; }

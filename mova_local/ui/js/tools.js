@@ -12,7 +12,9 @@ export const KIND_LABEL = {
 const MIN_DRAG_PX = 6; // in image pixels; smaller drags are treated as clicks
 let seq = 0;
 
-export function installTools(svg, { coords, staging, onChange, getTool }) {
+export const SPLIT_TOOL = 'split'; // draws one line and hands it to onSplit; nothing is staged
+
+export function installTools(svg, { coords, staging, onChange, getTool, onSplit }) {
   let drag = null; // { kind, a:{x,y} mm, b:{x,y} mm, pxA, pxB, pointerId }
 
   function toPx(ev) {
@@ -25,7 +27,7 @@ export function installTools(svg, { coords, staging, onChange, getTool }) {
   const toMm = (px) => coords.pxToMm({ x: px.x, y: px.y });
 
   function shapeOf(kind, a, b) {
-    if (LINE_KINDS.includes(kind)) return { kind: 'line', box: [a.x, a.y, b.x, b.y] };
+    if (LINE_KINDS.includes(kind) || kind === SPLIT_TOOL) return { kind: 'line', box: [a.x, a.y, b.x, b.y] };
     return { kind: 'rect', box: [Math.min(a.x, b.x), Math.min(a.y, b.y), Math.max(a.x, b.x), Math.max(a.y, b.y)] };
   }
 
@@ -37,7 +39,7 @@ export function installTools(svg, { coords, staging, onChange, getTool }) {
   function onDown(ev) {
     if (ev.button !== undefined && ev.button !== 0) return;
     const kind = getTool();
-    if (!BOX_KINDS.includes(kind) && !LINE_KINDS.includes(kind)) return; // select: nothing to draw
+    if (!BOX_KINDS.includes(kind) && !LINE_KINDS.includes(kind) && kind !== SPLIT_TOOL) return; // select: nothing to draw
     const px = toPx(ev);
     if (!px) return;
     ev.preventDefault();
@@ -63,9 +65,10 @@ export function installTools(svg, { coords, staging, onChange, getTool }) {
     clear();
     const dx = d.pxB.x - d.pxA.x, dy = d.pxB.y - d.pxA.y;
     const big = Math.hypot(dx, dy) >= MIN_DRAG_PX
-      && (LINE_KINDS.includes(d.kind) || (Math.abs(dx) >= MIN_DRAG_PX && Math.abs(dy) >= MIN_DRAG_PX));
+      && (LINE_KINDS.includes(d.kind) || d.kind === SPLIT_TOOL || (Math.abs(dx) >= MIN_DRAG_PX && Math.abs(dy) >= MIN_DRAG_PX));
     if (!big) return;
     const box = shapeOf(d.kind, d.a, d.b).box.map(Math.round);
+    if (d.kind === SPLIT_TOOL) { if (onSplit) onSplit(box); return; }
     staging.add({
       id: 'e' + (++seq), kind: d.kind, payload: { item: { box } },
       label: KIND_LABEL[d.kind] || d.kind, destructive: false,

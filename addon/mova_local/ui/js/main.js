@@ -1,10 +1,10 @@
 // main.js — bootstrap. View-only first cut: load the map, render it, handle #12 and errors.
 import { createApi } from './api.js?v=2';
 import { makeTransform } from './coords.js?v=2';
-import { renderMap, renderStaged } from './render.js?v=2';
+import { renderMap, renderStaged, renderPending } from './render.js?v=2';
 import { createStaging } from './staging.js?v=2';
 import { runQueue } from './queue.js?v=2';
-import { installTools } from './tools.js?v=2';
+import { installTools, SPLIT_TOOL } from './tools.js?v=2';
 import * as panels from './panels.js?v=2';
 import { snapWall } from './snap.js?v=2';
 
@@ -71,7 +71,7 @@ async function boot() {
   // installTools reads the transform through this proxy so it follows refreshes after apply.
   const coords = { mmToPx: (p) => t.mmToPx(p), pxToMm: (p) => t.pxToMm(p) };
 
-  function drawRail() { panels.renderToolRail(railEl, { onPick: (k) => { tool = k; drawRail(); }, active: tool }); }
+  function drawRail() { panels.renderToolRail(railEl, { onPick: (k) => { tool = k; drawRail(); drawDestructive(); }, active: tool }); }
   function drawStaged() { renderStaged(overlay, staging.items(), t); }
   function refresh() { drawStaging(); drawStaged(); }
   function drawStaging() {
@@ -128,7 +128,7 @@ async function boot() {
       if (!staging.items().length) wallStaged.clear();
       drawWalls(); drawBackup(); drawFloor();
       typeStaged = false;
-      drawRoomPanel(); drawActiveMap();
+      drawRoomPanel(); drawActiveMap(); drawDestructive();
       if (selectedRoom != null) {
         const p = overlay.querySelector('[data-room="' + selectedRoom + '"]');
         if (p) p.classList.add('is-selected');
@@ -226,6 +226,7 @@ async function boot() {
   async function drawBackup() {
     try { vault = { entries: (await api.getVault()).entries || [], error: null }; }
     catch (e) { vault = { entries: null, error: errMsg(e) }; }
+    drawDestructive();
     panels.renderBackup(document.getElementById('backup-box'), {
       ...vault, busy,
       onBackup: async () => {
@@ -298,13 +299,116 @@ async function boot() {
   }
   drawBackup(); drawFloor(); drawWalls();
 
+  // --- destructive ops: immediate (never staged), each preceded by a fresh live frame and a backup (backend) ---
+  const form = {
+    confirm: {}, mergeFirst: null, mergeSel: [], mergeNoBackup: false,
+    splitRoom: null, splitLine: null, splitNoBackup: false,
+    restoreName: null, tempAction: 'save', mappingMode: 'fast',
+  };
+  const mapName = () => map.name || ('Map ' + map.map_id);
+  function drawDestructive() {
+    const ids = (map.rooms || []).map((r) => r.id);
+    if (!ids.includes(form.mergeFirst)) form.mergeFirst = ids.length ? ids[0] : null;
+    if (!ids.includes(form.splitRoom)) form.splitRoom = ids.length ? ids[0] : null;
+    form.mergeSel = form.mergeSel.filter((x) => ids.includes(x) && x !== form.mergeFirst);
+    const archives = ((vault.entries || []).filter((e) => e.kind === 'archive' && e.map_id === map.map_id));
+    if (!archives.some((e) => e.name === form.restoreName)) form.restoreName = archives.length ? archives[0].name : null;
+    panels.renderDestructive(document.getElementById('destructive'), {
+      enabled: map.destructive_enabled === true, busy, rooms: map.rooms || [], mapName: mapName(), form,
+      archives, splitMode: tool === SPLIT_TOOL,
+    }, {
+      redraw: drawDestructive,
+      onMode: (on) => { tool = on ? SPLIT_TOOL : 'select'; drawRail(); drawDestructive(); },
+      run: runDestructive,
+    });
+  }
+  // Ask the robot for a fresh map frame and wait up to ~10 s for it (class X preflight reads the newest frame).
+  // Failures are not fatal here: the add-on's own checks decide and their text is shown.
+  async function freshFrame() {
+    let before = null;
+    try { const m0 = await api.getMap(); before = m0 ? m0.live_frame_id : null; } catch { before = map.live_frame_id; }
+    try { await api.requestMap(); } catch { return; }
+    for (let i = 0; i < 10; i++) {
+      await new Promise((r) => setTimeout(r, 1000));
+      const m = await api.getMap().catch(() => null);
+      if (m && m.live_frame_id != null && m.live_frame_id !== before) return;
+    }
+  }
+  function buildOp(op) {
+    const c = (form.confirm[op] || '');
+    const need = () => { if (!c) throw new Error('Typ eerst de naam ter bevestiging.'); };
+    need();
+    const id = map.map_id;
+    if (op === 'merge') {
+      const rooms = [form.mergeFirst, ...form.mergeSel];
+      if (form.mergeFirst == null || rooms.length < 2 || rooms.length > 20) throw new Error('Kies 1 tot 19 extra kamers naast de eerste.');
+      const body = { map_id: id, rooms, confirm: c };
+      if (form.mergeNoBackup) body.no_backup = true;
+      return { kind: 'x_merge', body, label: 'Samenvoegen' };
+    }
+    if (op === 'split') {
+      if (form.splitRoom == null) throw new Error('Kies een kamer.');
+      if (!form.splitLine) throw new Error('Teken eerst een splitslijn.');
+      const body = { map_id: id, room: form.splitRoom, line: form.splitLine, confirm: c };
+      if (form.splitNoBackup) body.no_backup = true;
+      return { kind: 'x_split', body, label: 'Splitsen' };
+    }
+    if (op === 'delete') return { kind: 'x_delete', body: { map_id: id, confirm: c }, label: 'Kaart verwijderen' };
+    if (op === 'restore') {
+      if (!form.restoreName) throw new Error('Kies een backup.');
+      return { kind: 'x_restore', body: { map_id: id, name: form.restoreName, confirm: c }, label: 'Herstellen' };
+    }
+    if (op === 'temp') {
+      const body = { action: form.tempAction, confirm: c };
+      if (form.tempAction === 'replace') body.map_id = id;
+      return { kind: 'x_temp', body, label: 'Tijdelijke kaart' };
+    }
+    if (op === 'mapping') return { kind: 'x_mapping', body: { mode: form.mappingMode, confirm: c }, label: 'Opnieuw mappen' };
+    throw new Error('onbekende actie ' + op);
+  }
+  async function runDestructive(op) {
+    if (busy) return;
+    let spec;
+    try { spec = buildOp(op); } catch (e) { setStatus(errMsg(e), true); return; }
+    busy = true; refresh(); drawDestructive();
+    const sig0 = mapSig(map);
+    try {
+      setStatus(spec.label + ': verse kaart opvragen\u2026');
+      await freshFrame();
+      setStatus(spec.label + ': bezig (backup + uitvoeren), even geduld\u2026');
+      await api.send({ kind: spec.kind, body: spec.body });
+      form.confirm[op] = '';
+      if (op === 'split') form.splitLine = null;
+      setStatus(spec.label + ' verstuurd. Wachten op de nieuwe kaart\u2026');
+      const m = await waitForMapChange(sig0, 1);
+      if (m && m.map !== false) {
+        map = m; t = makeTransform(m); staging = createStaging(m);
+        renderMap(overlay, m, t, rmOpts);
+        if (title) title.textContent = 'Kaart \u2014 ' + (m.name || ('Map ' + m.map_id));
+      }
+      setStatus(spec.label + ' klaar.');
+    } catch (e) {
+      setStatus(spec.label + ' mislukt: ' + errMsg(e), true);
+    } finally {
+      busy = false; tool = 'select'; drawRail();
+      wallStaged.clear(); refresh();
+      drawWalls(); drawBackup(); drawFloor(); drawRoomPanel(); drawActiveMap(); drawDestructive();
+    }
+  }
+
   installTools(overlay, {
     coords, staging: { add: (e) => staging.add(e) }, onChange: refresh, getTool: () => tool,
+    onSplit: (box) => {
+      if (busy) return;
+      form.splitLine = box; tool = 'select'; drawRail(); drawDestructive();
+      renderPending(overlay, { kind: 'line', box }, coords); // stays until the next drag or a map redraw
+    },
   });
   drawRail();
   refresh();
   drawRoomPanel();
   drawActiveMap();
+  drawDestructive();
 }
 
 // a signature of the edit-relevant parts of a map; changes when an applied edit lands in /9.

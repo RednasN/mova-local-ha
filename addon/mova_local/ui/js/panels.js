@@ -357,3 +357,122 @@ export function renderWalls(el, { walls, selKey, onSelect, onMove, onReset }) {
   r3.appendChild(reset);
   el.appendChild(r3);
 }
+
+// --- destructive operations (immediate, never staged) ---
+// s: { enabled, busy, rooms, mapName, form, archives, splitMode, expect }. `form` is owned by main.js and mutated here
+// by the inputs (so typed text survives re-renders). cb: onMode(on) for the split line, run(op).
+export function renderDestructive(el, s, cb) {
+  el.replaceChildren();
+  const { form, busy } = s;
+  if (!s.enabled) {
+    el.appendChild(h('p', 'note', 'Destructief bewerken staat uit. Zet de add-on optie map_destructive aan om '
+      + 'samenvoegen, splitsen, verwijderen, herstellen en opnieuw mappen te gebruiken.'));
+    return;
+  }
+  el.appendChild(h('p', 'dx-warn', 'Deze acties wijzigen of wissen de kaart van de robot en worden direct uitgevoerd. '
+    + 'Elke actie maakt eerst een backup (tenzij je dat uitzet) en vraagt om de naam als bevestiging. '
+    + 'De robot moet op het dock staan.'));
+
+  const confirmInput = (key, expected) => {
+    const i = h('input', 'dx-confirm');
+    i.type = 'text'; i.autocomplete = 'off'; i.spellcheck = false; i.disabled = busy;
+    i.placeholder = 'Typ: ' + expected;
+    i.value = form.confirm[key] || '';
+    i.addEventListener('input', () => { form.confirm[key] = i.value; });
+    return i;
+  };
+  const check = (label, checked, onSet) => {
+    const l = h('label', 'dx-check');
+    const c = document.createElement('input');
+    c.type = 'checkbox'; c.checked = checked; c.disabled = busy;
+    c.addEventListener('change', () => onSet(c.checked));
+    l.appendChild(c); l.appendChild(document.createTextNode(' ' + label));
+    return l;
+  };
+  const select = (opts, value, onSet) => {
+    const sel = h('select', 'map-name');
+    sel.disabled = busy;
+    for (const [v, t] of opts) {
+      const o = h('option', '', t); o.value = String(v);
+      if (String(v) === String(value)) o.selected = true;
+      sel.appendChild(o);
+    }
+    sel.addEventListener('change', () => onSet(sel.value));
+    return sel;
+  };
+  const run = (label, op, crit = true) => {
+    const b = h('button', 'go' + (crit ? ' crit' : ''), label);
+    b.type = 'button'; b.disabled = busy;
+    b.addEventListener('click', () => cb.run(op));
+    return b;
+  };
+  const section = (title, warn) => {
+    const d = h('div', 'dx-sec');
+    d.appendChild(h('div', 'sub-h', title));
+    if (warn) d.appendChild(h('p', 'dx-warn', warn));
+    el.appendChild(d);
+    return d;
+  };
+  const roomOpts = (s.rooms || []).map((r) => [r.id, (r.name || 'Kamer') + ' (#' + r.id + ')']);
+  const roomName = (id) => { const r = (s.rooms || []).find((x) => String(x.id) === String(id)); return r ? r.name || '' : ''; };
+
+  // merge
+  const m = section('Samenvoegen', 'Voegt 2 tot 20 aangrenzende kamers samen tot een kamer.');
+  m.appendChild(h('div', 'ctrl')).appendChild(h('span', 'k', 'Eerste kamer (behoudt naam)'));
+  m.appendChild(select(roomOpts, form.mergeFirst, (v) => { form.mergeFirst = Number(v); form.confirm.merge = ''; cb.redraw(); }));
+  const chips = h('div', 'chips');
+  for (const [id, name] of roomOpts) {
+    if (String(id) === String(form.mergeFirst)) continue;
+    chips.appendChild(check(name, form.mergeSel.includes(id), (on) => {
+      form.mergeSel = form.mergeSel.filter((x) => x !== id);
+      if (on) form.mergeSel.push(id);
+    }));
+  }
+  m.appendChild(chips);
+  m.appendChild(check('Geen backup maken (alleen als de backup mislukt)', form.mergeNoBackup, (v) => { form.mergeNoBackup = v; }));
+  m.appendChild(confirmInput('merge', roomName(form.mergeFirst) || '(naam eerste kamer)'));
+  m.appendChild(run('Samenvoegen', 'merge'));
+
+  // split
+  const sp = section('Splitsen', 'Splitst een kamer langs een rechte lijn die je op de kaart tekent.');
+  sp.appendChild(select(roomOpts, form.splitRoom, (v) => { form.splitRoom = Number(v); form.confirm.split = ''; cb.redraw(); }));
+  const lr = h('div', 'ctrl');
+  const lb = h('button', 'undo', s.splitMode ? 'Tekenen… (klik om te stoppen)' : 'Splitslijn tekenen');
+  lb.type = 'button'; lb.disabled = busy;
+  lb.addEventListener('click', () => cb.onMode(!s.splitMode));
+  lr.appendChild(lb);
+  lr.appendChild(h('span', 'k', form.splitLine ? 'lijn: ' + form.splitLine.join(', ') + ' mm' : 'nog geen lijn'));
+  sp.appendChild(lr);
+  sp.appendChild(check('Geen backup maken', form.splitNoBackup, (v) => { form.splitNoBackup = v; }));
+  sp.appendChild(confirmInput('split', roomName(form.splitRoom) || '(naam kamer)'));
+  sp.appendChild(run('Splitsen', 'split'));
+
+  // delete
+  const d = section('Kaart verwijderen', 'Verwijdert de hele geselecteerde kaart van de robot. Werkt alleen als meerdere '
+    + 'verdiepingen aan staat. Dit kan niet ongedaan gemaakt worden, behalve via een backup.');
+  d.appendChild(confirmInput('delete', s.mapName));
+  d.appendChild(run('Kaart verwijderen', 'delete'));
+
+  // restore
+  const r = section('Backup herstellen', 'Vervangt de kaart door een backup uit de kluis.');
+  if (!s.archives.length) r.appendChild(h('p', 'note', 'Geen herstelbare backups voor deze kaart.'));
+  else {
+    r.appendChild(select(s.archives.map((e) => [e.name, e.time + (e.kept ? ' (bewaard)' : '')]), form.restoreName,
+      (v) => { form.restoreName = v; }));
+    r.appendChild(confirmInput('restore', s.mapName));
+    r.appendChild(run('Herstellen', 'restore'));
+  }
+
+  // temp + mapping
+  const warn = 'NIET LIVE GETEST: upstream is dit als "not tested live" gemarkeerd. Gebruik alleen als je een '
+    + 'backup hebt en bereid bent de kaart kwijt te raken.';
+  const t = section('Tijdelijke kaart', warn);
+  t.appendChild(select([['save', 'Opslaan'], ['discard', 'Weggooien'], ['replace', 'Vervang huidige kaart']],
+    form.tempAction, (v) => { form.tempAction = v; form.confirm.temp = ''; cb.redraw(); }));
+  t.appendChild(confirmInput('temp', form.tempAction === 'replace' ? s.mapName : 'temporary map'));
+  t.appendChild(run('Uitvoeren', 'temp'));
+  const mp = section('Opnieuw mappen', warn + ' Start een nieuwe mapping-run die de kaart kan vervangen.');
+  mp.appendChild(select([['fast', 'Snel'], ['clean', 'Schoon']], form.mappingMode, (v) => { form.mappingMode = v; }));
+  mp.appendChild(confirmInput('mapping', s.mapName || 'new map'));
+  mp.appendChild(run('Opnieuw mappen', 'mapping'));
+}
